@@ -25,6 +25,7 @@ function SessionStack() {
       </Stack.Protected>
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="dashboard" />
+        <Stack.Screen name="documents" />
         <Stack.Screen name="settings" options={{ headerShown: true, title: 'Settings' }} />
       </Stack.Protected>
     </Stack>

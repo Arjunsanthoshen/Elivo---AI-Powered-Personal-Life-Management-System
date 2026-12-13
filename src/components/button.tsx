@@ -9,9 +9,11 @@ type Props = {
   onPress: () => void;
   variant?: 'primary' | 'outline' | 'neutral';
   icon?: number;
+  tintIcon?: boolean;
+  disabled?: boolean;
 };
 
-export function Button({ label, onPress, variant = 'primary', icon }: Props) {
+export function Button({ label, onPress, variant = 'primary', icon, tintIcon, disabled }: Props) {
   const theme = useTheme();
   const primary = variant === 'primary';
   const neutral = variant === 'neutral';
@@ -28,12 +30,14 @@ export function Button({ label, onPress, variant = 'primary', icon }: Props) {
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
+      disabled={disabled}
+      accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.button,
         primary ? primaryStyle : { borderWidth: 1, borderColor: neutral ? theme.border : theme.accent },
-        pressed && styles.pressed,
+        (pressed || disabled) && styles.pressed,
       ]}>
-      {icon && <Image source={icon} style={styles.icon} />}
+      {icon && <Image source={icon} tintColor={tintIcon ? color : undefined} style={styles.icon} />}
       <Text style={[neutral ? Typography.link : Typography.button, styles.label, { color }]}>
         {label}
       </Text>
