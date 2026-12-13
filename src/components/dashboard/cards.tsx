@@ -3,22 +3,12 @@ import { type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Controls, Spacing, Typography } from '@/constants/theme';
+import { Spacing, Typography } from '@/constants/theme';
+import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
 
 type Item = { label: string; icon: number };
 type Action = { onPress: () => void };
-
-function useCardStyle() {
-  const theme = useTheme();
-  return {
-    backgroundColor: theme.card,
-    borderColor: theme.divider,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: Controls.radius,
-    boxShadow: `0 3px 6px ${theme.shadow}`,
-  };
-}
 
 export function SummaryCard({ label, icon, value, onPress }: Item & Action & { value: string }) {
   const theme = useTheme();
