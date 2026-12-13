@@ -12,6 +12,7 @@ import {
   SectionHeading,
   SummaryCard,
 } from '@/components/dashboard/cards';
+import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
 import { activities, modules, summaries } from '@/constants/dashboard';
 import { Spacing, Typography } from '@/constants/theme';
@@ -24,7 +25,11 @@ export default function DashboardScreen() {
   const [panel, setPanel] = useState<Panel | null>(null);
   const query = search.trim().toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(query);
-  const totals = summaries.filter(({ label, value }) => matches(label + ' ' + value));
+  const { items } = useReminders();
+  const upcoming = items.filter((item) => !item.completed).length;
+  const totals = summaries
+    .map((item) => (item.label === 'Reminders' ? { ...item, value: String(upcoming) } : item))
+    .filter(({ label, value }) => matches(label + ' ' + value));
   const shortcuts = modules.filter(({ label }) => matches(label));
   const recent = activities.filter(({ label, time }) => matches(label + ' ' + time));
 
@@ -33,13 +38,13 @@ export default function DashboardScreen() {
     setPanel(panel);
   }
 
-  function openModule(name: (typeof modules)[number]['label']) {
-    if (name === 'Documents') {
+  function openModule(name: (typeof modules | typeof summaries)[number]['label'], summary?: string) {
+    if (name === 'Documents' || name === 'Reminders') {
       Keyboard.dismiss();
-      router.push('/documents');
+      router.push(name === 'Documents' ? '/documents' : '/reminders');
       return;
     }
-    show({ title: name, message: 'This module is not available in the demo yet.' });
+    show({ title: name, message: summary ?? 'This module is not available in the demo yet.' });
   }
 
   function close() {
@@ -91,11 +96,7 @@ export default function DashboardScreen() {
                 <SummaryCard
                   key={item.label}
                   {...item}
-                  onPress={() =>
-                    item.label === 'Documents'
-                      ? openModule(item.label)
-                      : show({ title: item.label, message: item.value })
-                  }
+                  onPress={() => openModule(item.label, item.value)}
                 />
               ))}
             </View>

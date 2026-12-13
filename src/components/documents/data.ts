@@ -20,7 +20,7 @@ export type VaultFile = {
   name: string;
   category: Category;
   size: string;
-  details?: Details;
+  details?: Partial<Details> & { City?: string };
   sections: string[][];
 };
 export const policy: VaultFile = {
@@ -54,13 +54,36 @@ export const initialFiles: VaultFile[] = [
   },
   {
     id: 'rental',
-    name: 'Rental Agreement.pdf',
+    name: 'Rental_Agreement.pdf',
+    details: { City: 'Thrissur' },
     category: 'Personal',
     size: '1.2 MB',
     sections: [
-      ['Parties', 'Property Details', 'Lease Period'],
+      ['City', 'Parties', 'Property Details', 'Lease Period'],
       ['Payment', 'Conditions', 'Signatures'],
     ],
+  },
+  {
+    id: 'fee',
+    name: 'Fee_Slip.pdf',
+    category: 'Education',
+    size: '260 KB',
+    sections: [['Tuition Fee', 'Amount', 'Payment Deadline']],
+  },
+  {
+    id: 'lease',
+    name: 'Lease_Agreement.pdf',
+    category: 'Personal',
+    size: '940 KB',
+    sections: [['Tenant', 'Lease Period', 'Renewal']],
+  },
+  {
+    id: 'employment',
+    name: 'Employment_Letter.pdf',
+    category: 'Personal',
+    size: '520 KB',
+    details: { City: 'Kochi' },
+    sections: [['City']],
   },
 ];
 export const sources = {

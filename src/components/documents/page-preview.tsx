@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
+import { formatDate } from '@/components/reminders/data';
+import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -12,10 +14,15 @@ export function PagePreview({ file, page, zoom }: { file: VaultFile; page: numbe
   const [width, setWidth] = useState(0);
   const card = useCardStyle();
   const theme = useTheme();
+  const { deadlines } = useReminders();
+  const deadline = deadlines.find((item) => item.document === file.id);
   const scale = zoom ? 1.5 : 1;
   const title = file.name.replace(/\.pdf$/i, '');
-  const details = page === 0 && file.details ? Object.entries(file.details) : null;
-  const sections = details ?? file.sections[page].map((label) => [label, null]);
+  const details = page === 0 ? file.details : undefined;
+  const sections =
+    details && !details.City
+      ? Object.entries(details)
+      : file.sections[page].map((label) => [label, label === 'City' ? details?.City : null]);
   return (
     <View
       style={[card, { overflow: 'hidden' }]}
@@ -50,6 +57,11 @@ export function PagePreview({ file, page, zoom }: { file: VaultFile; page: numbe
             <ThemedText style={[Typography.wordmark, { fontSize: 27 * scale, lineHeight: 34 * scale }]}>
               {title}
             </ThemedText>
+            {page === 0 && deadline && (
+              <ThemedText style={{ fontSize: 15 * scale, lineHeight: 22 * scale }} themeColor="accent">
+                Due {formatDate(deadline.due)}
+              </ThemedText>
+            )}
           </View>
           {sections.map(([section, value], index) => (
             <View key={section} style={{ gap: 10 * scale }}>

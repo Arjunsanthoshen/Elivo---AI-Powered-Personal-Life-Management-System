@@ -14,6 +14,7 @@ export type Panel = { title: string; message?: string; menu?: boolean };
 
 export function AppHeader({ back }: { back?: boolean }) {
   const theme = useTheme();
+  const pathname = usePathname();
   const [panel, setPanel] = useState<Panel | null>(null);
   const [unread, setUnread] = useState(true);
   function show(value: Panel) {
@@ -28,7 +29,11 @@ export function AppHeader({ back }: { back?: boolean }) {
             accessibilityRole="button"
             accessibilityLabel="Back"
             style={styles.action}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/documents'))}>
+            onPress={() =>
+              router.canGoBack()
+                ? router.back()
+                : router.replace(pathname.startsWith('/reminders/') ? '/reminders' : '/documents')
+            }>
             <Image
               source={require('@/assets/images/documents/back.png')}
               tintColor={theme.icon}
@@ -96,7 +101,7 @@ export function DashboardDialog({ panel, close }: { panel: Panel | null; close: 
             </ThemedText>
             {panel?.menu ? (
               <>
-                {pathname === '/documents' && (
+                {pathname !== '/dashboard' && (
                   <Button
                     label="Dashboard"
                     onPress={() => {
@@ -105,6 +110,31 @@ export function DashboardDialog({ panel, close }: { panel: Panel | null; close: 
                     }}
                   />
                 )}
+                {pathname !== '/reminders' && (
+                  <Button
+                    label="Reminders"
+                    onPress={() => {
+                      close();
+                      router.push('/reminders');
+                    }}
+                  />
+                )}
+                <Button
+                  label="Detected Deadlines"
+                  variant="outline"
+                  onPress={() => {
+                    close();
+                    router.push('/reminders/deadlines');
+                  }}
+                />
+                <Button
+                  label="Consistency Check"
+                  variant="outline"
+                  onPress={() => {
+                    close();
+                    router.push('/reminders/consistency');
+                  }}
+                />
                 <Button
                   label="Settings"
                   onPress={() => {
