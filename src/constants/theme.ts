@@ -1,26 +1,27 @@
-/**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
- */
-
 import '@/global.css';
 
-import { Platform } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
+    text: '#081F41',
+    background: '#FAFCFE',
     backgroundElement: '#F0F0F3',
     backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    textSecondary: '#344762',
+    border: '#ACBDD1',
+    accent: '#007F88',
+    error: '#B32636',
   },
   dark: {
     text: '#ffffff',
-    background: '#000000',
+    background: '#0B192C',
     backgroundElement: '#212225',
     backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
+    textSecondary: '#C4D3E6',
+    border: '#607995',
+    accent: '#68DCD3',
+    error: '#FF999E',
   },
 } as const;
 
@@ -61,5 +62,23 @@ export const Spacing = {
   six: 64,
 } as const;
 
-export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
+
+export const Controls = {
+  height: 48,
+  radius: 14,
+  icon: 20,
+  maxWidth: 420,
+  primary: '#087785',
+  gradient: 'linear-gradient(165deg, #2CA9AF, #076E7C)',
+  onPrimary: '#FFFFFF',
+} as const;
+
+export const Typography = StyleSheet.create({
+  brand: { fontSize: 42, fontWeight: '800', letterSpacing: -1.5 },
+  body: { fontSize: 16, lineHeight: 23 },
+  input: { fontSize: 15 },
+  button: { fontSize: 17, fontWeight: '700' },
+  link: { fontSize: 15, fontWeight: '600' },
+  caption: { fontSize: 13, lineHeight: 18 },
+});
