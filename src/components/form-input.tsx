@@ -45,7 +45,7 @@ export function FormInput({ label, icon, error, secureTextEntry, ...props }: Pro
         {secureTextEntry && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={visible ? 'Hide password' : 'Show password'}
+            accessibilityLabel={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
             onPress={() => setVisible(!visible)}
             style={styles.toggle}>
             <Image

@@ -1,19 +1,10 @@
-import { Image } from 'expo-image';
+import { router } from 'expo-router';
 import { type ComponentRef, useRef, useState } from 'react';
-import {
-  Keyboard,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { AuthDialog, AuthScreen } from '@/auth/auth-screen';
 import { useSession } from '@/auth/session';
+import { emailError } from '@/auth/validation';
 import { Button } from '@/components/button';
 import { FormInput } from '@/components/form-input';
 import { Controls, Spacing, Typography } from '@/constants/theme';
@@ -27,127 +18,106 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [notice, setNotice] = useState('');
+  const [googleOpen, setGoogleOpen] = useState(false);
+  const emailIssue = emailError(username, true);
 
-  function preview(message: string) {
+  function navigate(path: '/register' | '/forgot-password') {
     Keyboard.dismiss();
     setSubmitted(false);
-    setNotice(message);
+    setNotice('');
+    router.push(path);
   }
 
   async function login() {
     Keyboard.dismiss();
     setNotice('');
     setSubmitted(true);
-    if (!username.trim() || !password) return;
+    if (emailIssue || !password.trim()) return;
 
     if (!(await signIn(username.trim(), password))) {
-      setNotice('Incorrect username or password.');
+      setNotice('Incorrect email or password. For this demo, use demo and 123.');
     }
   }
 
   return (
-    <SafeAreaView style={[styles.fill, { backgroundColor: theme.background }]}>
-      <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          showsVerticalScrollIndicator={false}>
-          <View style={styles.panel}>
-            <View style={styles.brand}>
-              <Image source={require('@/assets/images/elivo.png')} style={styles.mark} />
-              <Text accessibilityRole="header" style={[Typography.brand, { color: theme.text }]}>
-                Elivo
-              </Text>
-            </View>
-            <Text style={[Typography.body, styles.tagline, { color: theme.text }]}>
-              Organize your documents, finances, health, and daily life in one place.
-            </Text>
-            <Image source={require('@/assets/images/login.png')} contentFit="contain" style={styles.art} />
-            <View style={styles.fields}>
-              <FormInput
-                label="Username"
-                icon={require('@/assets/images/icons/email.png')}
-                value={username}
-                onChangeText={(value) => {
-                  setUsername(value);
-                  setNotice('');
-                }}
-                autoComplete="username"
-                returnKeyType="next"
-                submitBehavior="submit"
-                onSubmitEditing={() => passwordRef.current?.focus()}
-                error={submitted && !username.trim() ? 'Enter your username.' : undefined}
-              />
-              <FormInput
-                ref={passwordRef}
-                label="Password"
-                icon={require('@/assets/images/icons/lock.png')}
-                value={password}
-                onChangeText={(value) => {
-                  setPassword(value);
-                  setNotice('');
-                }}
-                autoComplete="current-password"
-                secureTextEntry
-                returnKeyType="done"
-                onSubmitEditing={login}
-                error={submitted && !password ? 'Enter your password.' : undefined}
-              />
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.forgot}
-              onPress={() => preview('Password reset is unavailable in this demo.')}>
-              <Text style={[Typography.link, { color: theme.accent }]}>Forgot Password?</Text>
-            </Pressable>
-            {!!notice && (
-              <Text accessibilityLiveRegion="polite" style={[Typography.caption, styles.notice, { color: submitted ? theme.error : theme.text }]}>
-                {notice}
-              </Text>
-            )}
-            <View style={styles.actions}>
-              <Button label="Log In" onPress={login} />
-              <Button
-                label="Create Account"
-                variant="outline"
-                onPress={() => preview('Account creation is unavailable in this demo.')}
-              />
-            </View>
-            <View style={styles.divider}>
-              <View style={[styles.line, { backgroundColor: theme.border }]} />
-              <Text style={[Typography.caption, styles.caption, { color: theme.textSecondary }]}>
-                or continue with Google
-              </Text>
-              <View style={[styles.line, { backgroundColor: theme.border }]} />
-            </View>
-            <Button
-              variant="neutral"
-              icon={require('@/assets/images/icons/google.png')}
-              label="Continue with Google"
-              onPress={() => preview('Google sign-in is unavailable in this demo.')}
-            />
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+    <AuthScreen
+      description="Organize your documents, finances, health, and daily life in one place."
+      illustration={require('@/assets/images/login.png')}>
+      <View style={styles.fields}>
+        <FormInput
+          label="Email"
+          keyboardType="email-address"
+          icon={require('@/assets/images/icons/email.png')}
+          value={username}
+          onChangeText={(value) => {
+            setUsername(value);
+            setNotice('');
+          }}
+          autoComplete="username"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => passwordRef.current?.focus()}
+          error={submitted ? emailIssue : undefined}
+        />
+        <FormInput
+          ref={passwordRef}
+          label="Password"
+          icon={require('@/assets/images/icons/lock.png')}
+          value={password}
+          onChangeText={(value) => {
+            setPassword(value);
+            setNotice('');
+          }}
+          autoComplete="current-password"
+          secureTextEntry
+          returnKeyType="done"
+          onSubmitEditing={login}
+          error={submitted && !password.trim() ? 'Enter your password.' : undefined}
+        />
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        style={styles.forgot}
+        onPress={() => navigate('/forgot-password')}>
+        <Text style={[Typography.link, { color: theme.accent }]}>Forgot Password?</Text>
+      </Pressable>
+      {!!notice && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[Typography.caption, styles.notice, { color: theme.error }]}>
+          {notice}
+        </Text>
+      )}
+      <View style={styles.actions}>
+        <Button label="Log In" onPress={login} />
+        <Button label="Create Account" variant="outline" onPress={() => navigate('/register')} />
+      </View>
+      <View style={styles.divider}>
+        <View style={[styles.line, { backgroundColor: theme.border }]} />
+        <Text style={[Typography.caption, styles.caption, { color: theme.textSecondary }]}>or</Text>
+        <View style={[styles.line, { backgroundColor: theme.border }]} />
+      </View>
+      <Button
+        variant="neutral"
+        icon={require('@/assets/images/icons/google.png')}
+        label="Continue with Google"
+        onPress={() => {
+          Keyboard.dismiss();
+          setGoogleOpen(true);
+        }}
+      />
+      {googleOpen && (
+        <AuthDialog
+          title="Google sign-in demo"
+          message="This is a mock sign-in. No Google account was accessed. Use demo and 123 to log in."
+          onClose={() => setGoogleOpen(false)}
+        />
+      )}
+    </AuthScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  fill: { flex: 1 },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: '5.6%',
-    paddingVertical: Spacing.three,
-  },
-  panel: { width: '100%', maxWidth: Controls.maxWidth },
-  brand: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
-  mark: { width: 52, height: 52 },
-  tagline: { alignSelf: 'center', textAlign: 'center', marginTop: 10, maxWidth: 300 },
-  art: { width: '100%', aspectRatio: 320 / 164, marginVertical: Spacing.three },
   fields: { gap: 10 },
   forgot: { alignSelf: 'flex-end', minHeight: Controls.height, justifyContent: 'center' },
   notice: { textAlign: 'center', marginBottom: Spacing.two },
