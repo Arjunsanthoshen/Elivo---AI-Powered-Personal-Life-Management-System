@@ -1,17 +1,17 @@
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import { Stack } from 'expo-router';
 
 import { SessionProvider, useSession } from '@/auth/session';
-import { useColorScheme } from '@/hooks/use-color-scheme';
+import { AppearanceProvider } from '@/components/appearance-provider';
+
+export const unstable_settings = { anchor: "dashboard" };
 
 export default function RootLayout() {
-  const colorScheme = useColorScheme();
-
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+    <AppearanceProvider>
       <SessionProvider>
         <SessionStack />
       </SessionProvider>
-    </ThemeProvider>
+    </AppearanceProvider>
   );
 }
 
@@ -25,6 +25,7 @@ function SessionStack() {
       </Stack.Protected>
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="dashboard" />
+        <Stack.Screen name="settings" options={{ headerShown: true, title: 'Settings' }} />
       </Stack.Protected>
     </Stack>
   );

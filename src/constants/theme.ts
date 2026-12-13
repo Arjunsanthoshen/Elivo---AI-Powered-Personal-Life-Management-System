@@ -11,6 +11,17 @@ export const Colors = {
     textSecondary: '#344762',
     border: '#ACBDD1',
     accent: '#007F88',
+    icon: '#081F41',
+    input: '#FAFCFE',
+    inputBorder: '#ACBDD1',
+    placeholder: '#344762',
+    navigation: '#FAFCFE',
+    button: '#087785',
+    buttonGradient: 'linear-gradient(165deg, #168B92, #076E7C)',
+    onButton: '#FFFFFF',
+    success: '#137650',
+    warning: '#995600',
+    info: '#006DA2',
     error: '#B32636',
     card: '#FFFFFF',
     summary: '#ECF6FD',
@@ -28,6 +39,17 @@ export const Colors = {
     textSecondary: '#C4D3E6',
     border: '#607995',
     accent: '#68DCD3',
+    icon: '#E0F2FF',
+    input: '#11253D',
+    inputBorder: '#6986A4',
+    placeholder: '#C4D3E6',
+    navigation: '#0B192C',
+    button: '#57D6CB',
+    buttonGradient: 'linear-gradient(165deg, #72E4DA, #35BCBE)',
+    onButton: '#062039',
+    success: '#64E3AE',
+    warning: '#FFCA71',
+    info: '#83D5FF',
     error: '#FF999E',
     card: '#142942',
     summary: '#193650',
@@ -39,7 +61,7 @@ export const Colors = {
   },
 } as const;
 
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
+export type ThemeColor = Exclude<keyof typeof Colors.light, 'buttonGradient'>;
 
 export const Fonts = Platform.select({
   ios: {
@@ -83,9 +105,6 @@ export const Controls = {
   radius: 14,
   icon: 20,
   maxWidth: 420,
-  primary: '#087785',
-  gradient: 'linear-gradient(165deg, #2CA9AF, #076E7C)',
-  onPrimary: '#FFFFFF',
 } as const;
 
 export const Typography = StyleSheet.create({

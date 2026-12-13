@@ -1,4 +1,5 @@
 import { Image } from 'expo-image';
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, Modal, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,12 +16,13 @@ import {
 import { ThemedText } from '@/components/themed-text';
 import { activities, modules, reminder, summaries } from '@/constants/dashboard';
 import { Controls, Spacing, Typography } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { useAppearance, useTheme } from '@/hooks/use-theme';
 
-type Panel = { title: string; message?: string; logout?: boolean };
+type Panel = { title: string; message?: string; menu?: boolean };
 
 export default function DashboardScreen() {
   const theme = useTheme();
+  const { scheme } = useAppearance();
   const { signOut } = useSession();
   const [search, setSearch] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -56,8 +58,8 @@ export default function DashboardScreen() {
               accessibilityRole="button"
               accessibilityLabel="Menu"
               style={styles.action}
-              onPress={() => show({ title: 'Menu', logout: true })}>
-              <Image source={require('@/assets/images/dashboard/menu.png')} tintColor={theme.text} style={styles.icon} />
+              onPress={() => show({ title: 'Menu', menu: true })}>
+              <Image source={require('@/assets/images/dashboard/menu.png')} tintColor={theme.icon} style={styles.icon} />
             </Pressable>
             <View style={styles.brand}>
               <Image source={require('@/assets/images/elivo.png')} style={styles.mark} />
@@ -71,7 +73,7 @@ export default function DashboardScreen() {
                 setUnread(false);
                 show({ title: 'Notifications', message: reminder.label + '\n' + reminder.time });
               }}>
-              <Image source={require('@/assets/images/dashboard/bell.png')} tintColor={theme.text} style={styles.icon} />
+              <Image source={require('@/assets/images/dashboard/bell.png')} tintColor={theme.icon} style={styles.icon} />
               {unread && <View style={[styles.dot, { backgroundColor: theme.unread, borderColor: theme.background }]} />}
             </Pressable>
           </View>
@@ -85,12 +87,14 @@ export default function DashboardScreen() {
             </View>
           </View>
 
-          <View style={[styles.search, { borderColor: theme.border }]}>
-            <Image source={require('@/assets/images/dashboard/search.png')} tintColor={theme.text} style={styles.searchIcon} />
+          <View style={[styles.search, { borderColor: theme.inputBorder, backgroundColor: theme.input }]}>
+            <Image source={require('@/assets/images/dashboard/search.png')} tintColor={theme.icon} style={styles.searchIcon} />
             <TextInput
               accessibilityLabel="Search Elivo"
               placeholder="Search Elivo (documents, notes, expenses...)"
-              placeholderTextColor={theme.textSecondary}
+              placeholderTextColor={theme.placeholder}
+              selectionColor={theme.accent}
+              keyboardAppearance={scheme}
               style={[Typography.compact, styles.input, { color: theme.text }]}
               returnKeyType="search"
               value={search}
@@ -147,8 +151,17 @@ export default function DashboardScreen() {
           <View style={[styles.dialog, { backgroundColor: theme.card }]}>
             <ScrollView contentContainerStyle={styles.dialogContent}>
               <ThemedText accessibilityRole="header" style={Typography.heading}>{panel?.title}</ThemedText>
-              {panel?.logout ? (
-                <Button label="Log Out" variant="outline" onPress={signOut} />
+              {panel?.menu ? (
+                <>
+                  <Button
+                    label="Settings"
+                    onPress={() => {
+                      close();
+                      router.push('/settings');
+                    }}
+                  />
+                  <Button label="Log Out" variant="outline" onPress={signOut} />
+                </>
               ) : panel?.message ? (
                 <ThemedText>{panel.message}</ThemedText>
               ) : (

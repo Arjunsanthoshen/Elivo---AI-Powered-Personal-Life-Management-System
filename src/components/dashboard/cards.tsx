@@ -84,7 +84,7 @@ export function ActivityRow({ label, icon, time, onPress, first }: Item & Action
         <ThemedText style={styles.title}>{label}</ThemedText>
         <ThemedText themeColor="textSecondary" style={Typography.compact}>{time}</ThemedText>
       </View>
-      <Image source={require('@/assets/images/dashboard/arrow.png')} tintColor={theme.text} style={styles.arrow} />
+      <Image source={require('@/assets/images/dashboard/arrow.png')} tintColor={theme.icon} style={styles.arrow} />
     </Pressable>
   );
 }
