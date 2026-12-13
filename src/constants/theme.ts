@@ -12,6 +12,13 @@ export const Colors = {
     border: '#ACBDD1',
     accent: '#007F88',
     error: '#B32636',
+    card: '#FFFFFF',
+    summary: '#ECF6FD',
+    tile: '#E5F7FC',
+    divider: '#D5E5F1',
+    shadow: 'rgba(32, 94, 142, 0.14)',
+    unread: '#00B6B6',
+    scrim: 'rgba(3,17,37,0.48)',
   },
   dark: {
     text: '#ffffff',
@@ -22,6 +29,13 @@ export const Colors = {
     border: '#607995',
     accent: '#68DCD3',
     error: '#FF999E',
+    card: '#142942',
+    summary: '#193650',
+    tile: '#194256',
+    divider: '#304964',
+    shadow: 'rgba(0, 0, 0, 0.3)',
+    unread: '#47E4DF',
+    scrim: 'rgba(0,0,0,0.65)',
   },
 } as const;
 
@@ -75,6 +89,9 @@ export const Controls = {
 } as const;
 
 export const Typography = StyleSheet.create({
+  wordmark: { fontSize: 27, lineHeight: 33, fontWeight: '800', letterSpacing: -1 },
+  heading: { fontSize: 19, lineHeight: 24, fontWeight: '700', letterSpacing: -0.4 },
+  compact: { fontSize: 12, lineHeight: 16 },
   brand: { fontSize: 42, fontWeight: '800', letterSpacing: -1.5 },
   body: { fontSize: 16, lineHeight: 23 },
   input: { fontSize: 15 },
