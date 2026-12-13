@@ -3,7 +3,7 @@ import { useState, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Controls, Spacing, Typography } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { useAppearance, useTheme } from '@/hooks/use-theme';
 
 type Props = ComponentProps<typeof TextInput> & {
   label: string;
@@ -13,19 +13,21 @@ type Props = ComponentProps<typeof TextInput> & {
 
 export function FormInput({ label, icon, error, secureTextEntry, ...props }: Props) {
   const theme = useTheme();
+  const { scheme } = useAppearance();
   const [visible, setVisible] = useState(false);
   const [focused, setFocused] = useState(false);
-  const borderColor = error ? theme.error : focused ? theme.accent : theme.border;
+  const borderColor = error ? theme.error : focused ? theme.accent : theme.inputBorder;
 
   return (
     <View>
-      <View style={[styles.field, { borderColor }]}>
-        <Image source={icon} tintColor={theme.textSecondary} style={styles.icon} />
+      <View style={[styles.field, { borderColor, backgroundColor: theme.input }]}>
+        <Image source={icon} tintColor={theme.placeholder} style={styles.icon} />
         <TextInput
           accessibilityLabel={label}
           placeholder={label}
-          placeholderTextColor={theme.textSecondary}
+          placeholderTextColor={theme.placeholder}
           selectionColor={theme.accent}
+          keyboardAppearance={scheme}
           autoCapitalize="none"
           autoCorrect={false}
           {...props}
@@ -48,7 +50,7 @@ export function FormInput({ label, icon, error, secureTextEntry, ...props }: Pro
             style={styles.toggle}>
             <Image
               source={visible ? require('@/assets/images/icons/hidden.png') : require('@/assets/images/icons/eye.png')}
-              tintColor={theme.textSecondary}
+              tintColor={theme.placeholder}
               style={styles.icon}
             />
           </Pressable>

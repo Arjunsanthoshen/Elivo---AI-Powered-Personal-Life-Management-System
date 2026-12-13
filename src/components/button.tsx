@@ -15,7 +15,14 @@ export function Button({ label, onPress, variant = 'primary', icon }: Props) {
   const theme = useTheme();
   const primary = variant === 'primary';
   const neutral = variant === 'neutral';
-  const color = primary ? Controls.onPrimary : neutral ? theme.text : theme.accent;
+  const color = primary ? theme.onButton : neutral ? theme.text : theme.accent;
+
+  const primaryStyle = {
+    backgroundColor: theme.button,
+    ...(Platform.OS === 'web'
+      ? { backgroundImage: theme.buttonGradient }
+      : { experimental_backgroundImage: theme.buttonGradient }),
+  };
 
   return (
     <Pressable
@@ -23,7 +30,7 @@ export function Button({ label, onPress, variant = 'primary', icon }: Props) {
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        primary ? styles.primary : { borderWidth: 1, borderColor: neutral ? theme.border : theme.accent },
+        primary ? primaryStyle : { borderWidth: 1, borderColor: neutral ? theme.border : theme.accent },
         pressed && styles.pressed,
       ]}>
       {icon && <Image source={icon} style={styles.icon} />}
@@ -44,12 +51,6 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
-  },
-  primary: {
-    backgroundColor: Controls.primary,
-    ...(Platform.OS === 'web'
-      ? { backgroundImage: Controls.gradient }
-      : { experimental_backgroundImage: Controls.gradient }),
   },
   pressed: { opacity: 0.75 },
   label: { flexShrink: 1, textAlign: 'center' },
