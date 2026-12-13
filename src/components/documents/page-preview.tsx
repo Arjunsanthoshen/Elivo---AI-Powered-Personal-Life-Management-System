@@ -18,8 +18,11 @@ export function PagePreview({ file, page, zoom }: { file: VaultFile; page: numbe
   const deadline = deadlines.find((item) => item.document === file.id);
   const scale = zoom ? 1.5 : 1;
   const title = file.name.replace(/\.pdf$/i, '');
-  const details = page === 0 && file.details ? Object.entries(file.details) : null;
-  const sections = details ?? file.sections[page].map((label) => [label, null]);
+  const details = page === 0 ? file.details : undefined;
+  const sections =
+    details && !details.City
+      ? Object.entries(details)
+      : file.sections[page].map((label) => [label, label === 'City' ? details?.City : null]);
   return (
     <View
       style={[card, { overflow: 'hidden' }]}

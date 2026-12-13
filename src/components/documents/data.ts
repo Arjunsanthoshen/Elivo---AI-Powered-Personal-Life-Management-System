@@ -20,7 +20,7 @@ export type VaultFile = {
   name: string;
   category: Category;
   size: string;
-  details?: Record<string, string>;
+  details?: Partial<Details> & { City?: string };
   sections: string[][];
 };
 export const policy: VaultFile = {
@@ -59,7 +59,7 @@ export const initialFiles: VaultFile[] = [
     category: 'Personal',
     size: '1.2 MB',
     sections: [
-      ['Parties', 'Property Details', 'Lease Period'],
+      ['City', 'Parties', 'Property Details', 'Lease Period'],
       ['Payment', 'Conditions', 'Signatures'],
     ],
   },

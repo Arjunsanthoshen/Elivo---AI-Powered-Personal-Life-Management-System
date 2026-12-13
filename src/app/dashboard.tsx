@@ -38,13 +38,13 @@ export default function DashboardScreen() {
     setPanel(panel);
   }
 
-  function openModule(name: (typeof modules)[number]['label'] | 'Reminders') {
+  function openModule(name: (typeof modules | typeof summaries)[number]['label'], summary?: string) {
     if (name === 'Documents' || name === 'Reminders') {
       Keyboard.dismiss();
       router.push(name === 'Documents' ? '/documents' : '/reminders');
       return;
     }
-    show({ title: name, message: 'This module is not available in the demo yet.' });
+    show({ title: name, message: summary ?? 'This module is not available in the demo yet.' });
   }
 
   function close() {
@@ -96,11 +96,7 @@ export default function DashboardScreen() {
                 <SummaryCard
                   key={item.label}
                   {...item}
-                  onPress={() =>
-                    item.label === 'Documents' || item.label === 'Reminders'
-                      ? openModule(item.label)
-                      : show({ title: item.label, message: item.value })
-                  }
+                  onPress={() => openModule(item.label, item.value)}
                 />
               ))}
             </View>
