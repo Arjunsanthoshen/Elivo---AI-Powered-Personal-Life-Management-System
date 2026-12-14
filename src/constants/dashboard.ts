@@ -20,6 +20,11 @@ export const modules = [
     description: 'Log health data and medical records.',
   },
   {
+    label: 'Food & Calories',
+    icon: 'food',
+    description: 'Analyze meals and track daily calories.',
+  },
+  {
     label: 'Family',
     icon: require('@/assets/images/dashboard/family.png'),
     description: 'Manage family information and tasks.',
