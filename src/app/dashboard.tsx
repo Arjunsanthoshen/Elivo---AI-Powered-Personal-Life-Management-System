@@ -39,6 +39,10 @@ export default function DashboardScreen() {
   }
 
   function openModule(name: (typeof modules)[number]['label']) {
+    if (name === 'Resume') {
+      router.push('./resume-setup');
+      return;
+    }
     show({ title: name, message: 'This module is not available in the demo yet.' });
   }
 

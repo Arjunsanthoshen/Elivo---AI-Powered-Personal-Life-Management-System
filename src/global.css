@@ -7,3 +7,24 @@
   --font-rounded: 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
 }
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #resume-document,
+  #resume-document * {
+    visibility: visible !important;
+  }
+
+  #resume-document {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+}
