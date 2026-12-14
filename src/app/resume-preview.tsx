@@ -5,12 +5,14 @@ import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 
-import { CategoryIcon, ResumeIntro, ResumePage, ResumeTopBar, resumeColors } from '@/components/resume-ui';
+import { CategoryIcon, ResumeIntro, ResumePage, ResumeTopBar, useResumePalette } from '@/components/resume-ui';
 import { defaultResumeSections, resumeSections, type ResumeSectionKey } from '@/constants/resume';
 
 const summary = 'Computer science student with hands-on experience building web applications and a strong interest in software development and product building.';
+const paperColors = { teal: '#0D9488', ink: '#0F172A', muted: '#64748B' };
 
 export default function ResumePreviewScreen() {
+  const palette = useResumePalette();
   const params = useLocalSearchParams<{ role?: string; template?: string; sections?: string }>();
   const role = firstParam(params.role, 'Software Engineer Intern');
   const template = firstParam(params.template, 'Clean');
@@ -34,11 +36,11 @@ export default function ResumePreviewScreen() {
   const isProfessional = template === 'Professional';
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <ResumePage footer={<View style={styles.footer}>
-        <Pressable accessibilityRole="button" disabled={printing} onPress={exportPdf} style={({ pressed }) => [styles.exportButton, pressed && styles.pressed, printing && styles.disabled]}>
-          {printing ? <ActivityIndicator color={resumeColors.teal} size="small" /> : <Text style={styles.downloadIcon}>↓</Text>}
-          <Text style={styles.exportText}>{printing ? 'Preparing PDF...' : 'Export PDF'}</Text>
+    <SafeAreaView style={[styles.safe, { backgroundColor: palette.background }]} edges={['top', 'bottom']}>
+      <ResumePage footer={<View style={[styles.footer, { backgroundColor: palette.background }]}>
+        <Pressable accessibilityRole="button" disabled={printing} onPress={exportPdf} style={({ pressed }) => [styles.exportButton, { backgroundColor: palette.card, borderColor: palette.teal }, pressed && styles.pressed, printing && styles.disabled]}>
+          {printing ? <ActivityIndicator color={palette.teal} size="small" /> : <Text style={[styles.downloadIcon, { color: palette.teal }]}>{String.fromCharCode(8595)}</Text>}
+          <Text style={[styles.exportText, { color: palette.teal }]}>{printing ? 'Preparing PDF...' : 'Export PDF'}</Text>
         </Pressable>
       </View>}>
         <ResumeTopBar />
@@ -63,7 +65,7 @@ export default function ResumePreviewScreen() {
 
             {selected.map((section) => <View key={section.key} style={styles.resumeSection}>
               <View style={styles.sectionHeading}>
-                <CategoryIcon icon={section.icon} size={27} />
+                <CategoryIcon icon={section.icon} size={27} light />
                 <Text style={styles.sectionTitle}>{section.title}</Text>
               </View>
               {section.key === 'education' && <View style={styles.educationRow}>
@@ -78,7 +80,7 @@ export default function ResumePreviewScreen() {
               {section.key === 'internships' && <View><Text style={styles.degree}>Software Intern at Cloudify</Text><Text style={styles.institute}>Summer 2024</Text><Text style={styles.internDescription}>Contributed to web product features and collaborated with the engineering team.</Text></View>}
             </View>)}
           </View>
-          <Text style={styles.templateCaption}>{template} template</Text>
+          <Text style={[styles.templateCaption, { color: palette.muted }]}>{template} template</Text>
         </ScrollView>
       </ResumePage>
     </SafeAreaView>
@@ -116,7 +118,7 @@ function buildResumeHtml(role: string, sections: typeof resumeSections) {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F8FAFC' },
+  safe: { flex: 1 },
   scroll: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20, alignItems: 'center' },
   footer: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 10 },
   document: { width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 21, marginTop: 20, overflow: 'hidden', borderWidth: 1, borderColor: '#EDF2F4', shadowColor: '#0F172A', shadowOpacity: 0.08, shadowRadius: 15, shadowOffset: { width: 0, height: 5 }, elevation: 3 },
@@ -127,19 +129,19 @@ const styles = StyleSheet.create({
   profile: { flexDirection: 'row', alignItems: 'center', gap: 13, paddingBottom: 18, borderBottomWidth: 1, borderColor: '#E8EFF2' },
   profileProfessional: { backgroundColor: '#F1F8F7', marginHorizontal: -21, marginTop: -21, padding: 21, marginBottom: 15 },
   avatar: { width: 58, height: 58, borderRadius: 30, backgroundColor: '#E2F1F4' }, profileInfo: { flex: 1 },
-  name: { color: resumeColors.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.4 }, role: { color: resumeColors.muted, fontSize: 12, marginTop: 2 },
-  accentBar: { width: 37, height: 4, borderRadius: 3, backgroundColor: resumeColors.teal, marginTop: 9 }, modernBar: { width: 52 },
+  name: { color: paperColors.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.4 }, role: { color: paperColors.muted, fontSize: 12, marginTop: 2 },
+  accentBar: { width: 37, height: 4, borderRadius: 3, backgroundColor: paperColors.teal, marginTop: 9 }, modernBar: { width: 52 },
   resumeSection: { marginTop: 17 }, sectionHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  sectionTitle: { color: resumeColors.ink, fontSize: 14, fontWeight: '800', marginBottom: 7 },
+  sectionTitle: { color: paperColors.ink, fontSize: 14, fontWeight: '800', marginBottom: 7 },
   summary: { color: '#475569', fontSize: 11, lineHeight: 17 },
   educationRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
   educationText: { flex: 1 }, degree: { color: '#1E293B', fontSize: 11, fontWeight: '700', lineHeight: 16 }, institute: { color: '#64748B', fontSize: 10, lineHeight: 15, marginTop: 2 },
   date: { color: '#64748B', fontSize: 9, textAlign: 'right' },
   skillWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 }, skillChip: { color: '#0F766E', fontSize: 10, fontWeight: '600', backgroundColor: '#E8F6F3', borderRadius: 10, overflow: 'hidden', paddingHorizontal: 9, paddingVertical: 4 },
-  projectList: { gap: 10 }, project: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, projectDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: resumeColors.teal, marginTop: 5 },
+  projectList: { gap: 10 }, project: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, projectDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: paperColors.teal, marginTop: 5 },
   projectCopy: { flex: 1 }, projectTitle: { color: '#1E293B', fontSize: 11, fontWeight: '800', marginBottom: 2 }, projectDescription: { color: '#64748B', fontSize: 10, lineHeight: 15 },
   internDescription: { color: '#64748B', fontSize: 10, lineHeight: 15, marginTop: 5 },
   templateCaption: { color: '#94A3B8', fontSize: 11, marginTop: 10, marginBottom: 2 },
-  exportButton: { minHeight: 50, borderRadius: 14, borderWidth: 1.5, borderColor: resumeColors.teal, backgroundColor: '#FFFFFF', flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center' },
-  downloadIcon: { color: resumeColors.teal, fontSize: 23, fontWeight: '700', marginTop: -4 }, exportText: { color: resumeColors.teal, fontSize: 15, fontWeight: '700' }, pressed: { opacity: 0.7 }, disabled: { opacity: 0.65 },
+  exportButton: { minHeight: 50, borderRadius: 14, borderWidth: 1.5, flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center' },
+  downloadIcon: { fontSize: 23, fontWeight: '700', marginTop: -4 }, exportText: { fontSize: 15, fontWeight: '700' }, pressed: { opacity: 0.7 }, disabled: { opacity: 0.65 },
 });
