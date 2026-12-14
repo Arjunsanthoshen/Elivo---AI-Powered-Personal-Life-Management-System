@@ -28,15 +28,17 @@ export function SummaryCard({ label, icon, value, onPress }: Item & Action & { v
   );
 }
 
-export function ModuleIcon({ icon, size }: { icon: number | 'bolt'; size: number }) {
-  return icon === 'bolt' ? (
-    <Glyph ios="bolt.fill" icon="bolt" size={size} />
-  ) : (
-    <Image source={icon} style={{ width: size, height: size }} />
-  );
+export function ModuleIcon({ icon, size }: { icon: number | 'bolt' | 'food'; size: number }) {
+  if (icon === 'bolt') return <Glyph ios="bolt.fill" icon="bolt" size={size} />;
+  if (icon === 'food') return <Glyph ios="fork.knife" icon="restaurant" size={size} />;
+  return <Image source={icon} style={{ width: size, height: size }} />;
 }
 
-export function ModuleCard({ label, icon, onPress }: { label: string; icon: number | 'bolt' } & Action) {
+export function ModuleCard({
+  label,
+  icon,
+  onPress,
+}: { label: string; icon: number | 'bolt' | 'food' } & Action) {
   const surface = useCardStyle();
   return (
     <Pressable
