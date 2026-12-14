@@ -1,0 +1,150 @@
+import { router } from 'expo-router';
+import { Platform, Pressable, View } from 'react-native';
+import { Button } from '@/components/button';
+import { Icon, icons, ModuleScreen, styles } from '@/components/module-screen';
+import { formatDate, groupReminders, today } from '@/components/reminders/data';
+import { useReminders } from '@/components/reminders/store';
+import { ThemedText } from '@/components/themed-text';
+import { Spacing, Typography } from '@/constants/theme';
+import { useCardStyle } from '@/hooks/use-card-style';
+import { useTheme } from '@/hooks/use-theme';
+
+const shortcuts = [
+  { label: 'Detected Deadlines', icon: 'date', route: '/reminders/deadlines' },
+  { label: 'Consistency Check', icon: 'review', route: '/reminders/consistency' },
+] as const;
+
+export default function Reminders() {
+  const { items, completed, setCompleted } = useReminders();
+  const theme = useTheme();
+  const card = useCardStyle();
+  const groups = groupReminders(items, completed, today());
+  const active = {
+    backgroundColor: theme.button,
+    ...(Platform.OS === 'web'
+      ? { backgroundImage: theme.buttonGradient }
+      : { experimental_backgroundImage: theme.buttonGradient }),
+  };
+  return (
+    <ModuleScreen
+      hero="reminders"
+      footer={
+        <Button
+          label="Add Reminder"
+          icon={icons.add}
+          tintIcon
+          onPress={() => router.push('/reminders/details')}
+        />
+      }>
+      <View
+        style={{
+          flexDirection: 'row',
+          borderRadius: 26,
+          backgroundColor: theme.summary,
+          padding: 3,
+          borderWidth: 1,
+          borderColor: theme.divider,
+        }}>
+        {['Upcoming', 'Completed'].map((label, index) => {
+          const selected = completed === (index === 1);
+          return (
+            <Pressable
+              key={label}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              onPress={() => setCompleted(index === 1)}
+              style={[
+                styles.center,
+                { flex: 1, minHeight: 38, borderRadius: 22, padding: 4 },
+                selected && active,
+              ]}>
+              <ThemedText
+                type={selected ? 'smallBold' : 'small'}
+                themeColor={selected ? 'onButton' : 'text'}>
+                {label}
+              </ThemedText>
+            </Pressable>
+          );
+        })}
+      </View>
+      {groups.map(([label, rows]) => (
+        <View key={label} style={{ borderRadius: card.borderRadius, backgroundColor: theme.summary }}>
+          <View style={[styles.row, { justifyContent: 'space-between', paddingVertical: 6 }]}>
+            <ThemedText type="smallBold" themeColor={label === 'Overdue' ? 'error' : 'text'}>
+              {label}
+            </ThemedText>
+            <ThemedText style={Typography.caption}>
+              {rows.length} {rows.length === 1 ? 'item' : 'items'}
+            </ThemedText>
+          </View>
+          <View style={card}>
+            {rows.map((item, index) => (
+              <Pressable
+                key={item.id}
+                accessibilityRole="button"
+                onPress={() => router.push({ pathname: '/reminders/details', params: { id: item.id } })}
+                style={[
+                  styles.row,
+                  {
+                    borderTopWidth: index ? 1 : 0,
+                    borderColor: theme.divider,
+                    paddingVertical: Spacing.two,
+                  },
+                ]}>
+                <Icon name={completed ? 'check' : item.icon} size={28} color="accent" />
+                <View style={{ flex: 1 }}>
+                  <ThemedText style={styles.label}>{item.title}</ThemedText>
+                  <ThemedText style={Typography.caption} themeColor="textSecondary">
+                    Due {formatDate(item.due)}
+                  </ThemedText>
+                </View>
+                <Icon name="next" size={18} />
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      ))}
+      {!groups.length && (
+        <ThemedText themeColor="textSecondary">
+          No {completed ? 'completed' : 'upcoming'} reminders.
+        </ThemedText>
+      )}
+      <View
+        style={{
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          columnGap: Spacing.two,
+        }}>
+        {shortcuts.map(({ label, icon, route }) => (
+          <Pressable
+            key={route}
+            accessibilityRole="button"
+            onPress={() => router.push(route)}
+            style={({ pressed }) => ({
+              minHeight: 44,
+              justifyContent: 'center',
+              opacity: pressed ? 0.65 : 1,
+            })}>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: Spacing.one,
+                paddingHorizontal: Spacing.two,
+                paddingVertical: 6,
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: theme.accent,
+              }}>
+              <Icon name={icon} size={15} color="accent" />
+              <ThemedText themeColor="accent" style={[Typography.compact, { fontWeight: '600' }]}>
+                {label}
+              </ThemedText>
+            </View>
+          </Pressable>
+        ))}
+      </View>
+    </ModuleScreen>
+  );
+}

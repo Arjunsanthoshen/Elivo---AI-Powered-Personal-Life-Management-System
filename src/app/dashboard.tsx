@@ -1,11 +1,10 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { useState } from 'react';
-import { Keyboard, Modal, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Keyboard, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { useSession } from '@/auth/session';
-import { Button } from '@/components/button';
+import { AppHeader } from '@/components/app-header';
 import {
   ActivityList,
   ActivityRow,
@@ -13,43 +12,129 @@ import {
   SectionHeading,
   SummaryCard,
 } from '@/components/dashboard/cards';
+import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
-import { activities, modules, reminder, summaries } from '@/constants/dashboard';
-import { Controls, Spacing, Typography } from '@/constants/theme';
+import { Dialog } from '@/components/dashboard/controls';
+import { usePreferences } from '@/components/dashboard/preferences';
+import { useVault } from '@/components/documents/vault';
+import { formatDate } from '@/components/reminders/data';
+import { openFile } from '@/components/reminders/ui';
+import { avatars, calendar, documents, finance, goals, modules } from '@/constants/dashboard';
+import { Spacing, Typography } from '@/constants/theme';
 import { useAppearance, useTheme } from '@/hooks/use-theme';
-
-type Panel = { title: string; message?: string; menu?: boolean };
 
 export default function DashboardScreen() {
   const theme = useTheme();
   const { scheme } = useAppearance();
-  const { signOut } = useSession();
   const [search, setSearch] = useState('');
-  const [panel, setPanel] = useState<Panel | null>(null);
-  const [unread, setUnread] = useState(true);
+
+  const { prefs } = usePreferences();
+  const { enabled } = prefs;
+  const { files } = useVault();
+  const { items, deadlines } = useReminders();
+  const [notice, setNotice] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [hour, setHour] = useState(() => new Date().getHours());
+  useEffect(() => {
+    const timer = setInterval(() => setHour(new Date().getHours()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+  const greeting = hour < 12 ? 'Morning' : hour < 17 ? 'Afternoon' : 'Evening';
   const query = search.trim().toLowerCase();
-  const matches = (text: string) => text.toLowerCase().includes(query);
-  const totals = summaries.filter(({ label, value }) => matches(label + ' ' + value));
-  const shortcuts = modules.filter(({ label }) => matches(label));
-  const recent = activities.filter(({ label, time }) => matches(label + ' ' + time));
-
-  function show(panel: Panel) {
+  const matches = (...text: string[]) => {
+    const haystack = text.join(' ').toLowerCase();
+    return (
+      haystack.includes(query) ||
+      (/^\d+$/.test(query) && haystack.replaceAll(',', '').includes(query))
+    );
+  };
+  const totals = [
+    ...(enabled.Documents
+      ? [{ label: 'Documents', value: String(files.length), icon: documents }]
+      : []),
+    {
+      label: 'Reminders',
+      value: String(items.filter((item) => !item.completed).length),
+      icon: calendar,
+    },
+    ...(enabled.Finance ? [{ label: 'Expenses', value: '₹12,450', icon: finance }] : []),
+  ].filter((item) => matches(item.label, item.value));
+  const shortcuts = [...modules.filter((item) => enabled[item.label]), goals].filter((item) =>
+    matches(item.label, item.label === 'Documents' ? 'Personal Documents' : ''),
+  );
+  function openModule(name: string) {
     Keyboard.dismiss();
-    setPanel(panel);
+    if (name === 'Documents') router.push('/documents');
+    else if (name === 'Autofill') router.push('/autofill');
+    else if (name === 'Reminders') router.push('/reminders');
+    else if (name === 'Resume') router.push('./resume-setup');
+    else setNotice(name);
   }
-
-  function openModule(name: (typeof modules)[number]['label']) {
-    if (name === 'Resume') {
-      router.push('./resume-setup');
-      return;
-    }
-    show({ title: name, message: 'This module is not available in the demo yet.' });
+  function openReminder(id: string) {
+    Keyboard.dismiss();
+    router.push({ pathname: '/reminders/details', params: { id } });
   }
-
-  function close() {
-    setPanel(null);
-  }
-
+  const fileRows = enabled.Documents
+    ? files
+        .filter((file) =>
+          matches(
+            file.name,
+            file.category,
+            ...Object.values(file.details ?? {}),
+            ...file.sections.flat(),
+          ),
+        )
+        .map((file) => ({
+          key: 'file-' + file.id,
+          label: query ? file.name : 'Added “' + file.name + '”',
+          time: query
+            ? file.category + ' • ' + file.size
+            : file.id.startsWith('upload-')
+              ? 'This session'
+              : 'Document Vault',
+          icon: documents,
+          onPress: () => openFile(file.id),
+        }))
+    : [];
+  const reminders = [...items, ...deadlines.filter((d) => !items.some((item) => item.id === d.id))];
+  const reminderRows = reminders
+    .filter((item) =>
+      matches(
+        item.title,
+        item.notes,
+        formatDate(item.due),
+        item.completed ? 'Completed' : 'Reminder',
+      ),
+    )
+    .map((item) => ({
+      key: 'reminder-' + item.id,
+      label: 'Reminder: ' + item.title,
+      time: (item.completed ? 'Completed • ' : 'Due ') + formatDate(item.due),
+      icon: calendar,
+      onPress: () => openReminder(item.id),
+    }));
+  const expense =
+    enabled.Finance && matches('Recorded expense ₹1,200 Today, 8:15 AM')
+      ? [
+          {
+            key: 'expense',
+            label: 'Recorded expense: ₹1,200',
+            time: 'Today, 8:15 AM',
+            icon: require('@/assets/images/dashboard/rupee.png'),
+            onPress: () => openModule('Expense details • ₹1,200'),
+          },
+        ]
+      : [];
+  const activity = query
+    ? [...fileRows, ...reminderRows, ...expense]
+    : [
+        ...fileRows.slice(0, 1),
+        ...expense,
+        ...reminderRows.slice(0, 1),
+        ...fileRows.slice(1),
+        ...reminderRows.slice(1),
+      ];
+  const recent = query || expanded ? activity : activity.slice(0, 3);
   return (
     <SafeAreaView style={[styles.fill, { backgroundColor: theme.background }]}>
       <ScrollView
@@ -57,45 +142,42 @@ export default function DashboardScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag">
         <View style={styles.page}>
-          <View style={styles.header}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Menu"
-              style={styles.action}
-              onPress={() => show({ title: 'Menu', menu: true })}>
-              <Image source={require('@/assets/images/dashboard/menu.png')} tintColor={theme.icon} style={styles.icon} />
-            </Pressable>
-            <View style={styles.brand}>
-              <Image source={require('@/assets/images/elivo.png')} style={styles.mark} />
-              <ThemedText style={Typography.wordmark}>Elivo</ThemedText>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={unread ? 'Notifications, 1 unread' : 'Notifications'}
-              style={styles.action}
-              onPress={() => {
-                setUnread(false);
-                show({ title: 'Notifications', message: reminder.label + '\n' + reminder.time });
-              }}>
-              <Image source={require('@/assets/images/dashboard/bell.png')} tintColor={theme.icon} style={styles.icon} />
-              {unread && <View style={[styles.dot, { backgroundColor: theme.unread, borderColor: theme.background }]} />}
-            </Pressable>
-          </View>
+          <AppHeader />
 
           <View style={styles.greeting}>
             <Image source={require('@/assets/images/dashboard/leaves.png')} style={styles.leaves} />
-            <Image source={require('@/assets/images/dashboard/avatar.png')} style={styles.avatar} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="My Account"
+              onPress={() => router.push('/account')}>
+              <Image
+                source={avatars[prefs.avatar]}
+                style={[styles.avatar, { borderRadius: 33, backgroundColor: theme.tile }]}
+              />
+            </Pressable>
             <View style={styles.fill}>
-              <ThemedText accessibilityRole="header" style={Typography.heading}>Good Morning, Arjun</ThemedText>
-              <ThemedText themeColor="textSecondary" style={Typography.caption}>Here’s your life at a glance.</ThemedText>
+              <ThemedText accessibilityRole="header" style={Typography.heading}>
+                Good {greeting}, {prefs.name.split(/\s+/)[0]}
+              </ThemedText>
+              <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                Here’s your life at a glance.
+              </ThemedText>
             </View>
           </View>
 
-          <View style={[styles.search, { borderColor: theme.inputBorder, backgroundColor: theme.input }]}>
-            <Image source={require('@/assets/images/dashboard/search.png')} tintColor={theme.icon} style={styles.searchIcon} />
+          <View
+            style={[
+              styles.search,
+              { borderColor: theme.inputBorder, backgroundColor: theme.input },
+            ]}>
+            <Image
+              source={require('@/assets/images/dashboard/search.png')}
+              tintColor={theme.icon}
+              style={styles.searchIcon}
+            />
             <TextInput
               accessibilityLabel="Search Elivo"
-              placeholder="Search Elivo (documents, notes, expenses...)"
+              placeholder="Search documents, reminders, expenses…"
               placeholderTextColor={theme.placeholder}
               selectionColor={theme.accent}
               keyboardAppearance={scheme}
@@ -106,7 +188,11 @@ export default function DashboardScreen() {
               onChangeText={setSearch}
             />
             {!!search && (
-              <Pressable accessibilityLabel="Clear search" accessibilityRole="button" onPress={() => setSearch('')} hitSlop={10}>
+              <Pressable
+                accessibilityLabel="Clear search"
+                accessibilityRole="button"
+                onPress={() => setSearch('')}
+                hitSlop={10}>
                 <ThemedText style={Typography.heading}>×</ThemedText>
               </Pressable>
             )}
@@ -115,7 +201,7 @@ export default function DashboardScreen() {
           {!!totals.length && (
             <View style={styles.row}>
               {totals.map((item) => (
-                <SummaryCard key={item.label} {...item} onPress={() => show({ title: item.label, message: item.value })} />
+                <SummaryCard key={item.label} {...item} onPress={() => openModule(item.label)} />
               ))}
             </View>
           )}
@@ -130,14 +216,26 @@ export default function DashboardScreen() {
           )}
           {!!recent.length && (
             <View style={styles.recent}>
-              <SectionHeading title="Recent Activity" action="See All" onPress={() => show({ title: 'All Activity' })} />
+              {query ? (
+                <ThemedText style={[Typography.button, { marginBottom: 8 }]}>
+                  Search Results
+                </ThemedText>
+              ) : (
+                <SectionHeading
+                  title="Recent Activity"
+                  action={expanded ? 'Show Less' : 'See All'}
+                  onPress={() => setExpanded(!expanded)}
+                />
+              )}
               <ActivityList>
                 {recent.map((item, index) => (
                   <ActivityRow
-                    key={item.label}
-                    {...item}
+                    key={item.key}
+                    label={item.label}
+                    icon={item.icon}
+                    time={item.time}
                     first={index === 0}
-                    onPress={() => show({ title: item.label, message: item.time })}
+                    onPress={item.onPress}
                   />
                 ))}
               </ActivityList>
@@ -149,38 +247,11 @@ export default function DashboardScreen() {
         </View>
       </ScrollView>
 
-      <Modal transparent visible={!!panel} animationType="fade" onRequestClose={close}>
-        <View style={[styles.overlay, { backgroundColor: theme.scrim }]}>
-          <Pressable accessibilityLabel="Dismiss" style={StyleSheet.absoluteFill} onPress={close} />
-          <View style={[styles.dialog, { backgroundColor: theme.card }]}>
-            <ScrollView contentContainerStyle={styles.dialogContent}>
-              <ThemedText accessibilityRole="header" style={Typography.heading}>{panel?.title}</ThemedText>
-              {panel?.menu ? (
-                <>
-                  <Button
-                    label="Settings"
-                    onPress={() => {
-                      close();
-                      router.push('/settings');
-                    }}
-                  />
-                  <Button label="Log Out" variant="outline" onPress={signOut} />
-                </>
-              ) : panel?.message ? (
-                <ThemedText>{panel.message}</ThemedText>
-              ) : (
-                activities.map(({ label, time }) => (
-                  <View key={label}>
-                    <ThemedText type="smallBold">{label}</ThemedText>
-                    <ThemedText themeColor="textSecondary" style={Typography.caption}>{time}</ThemedText>
-                  </View>
-                ))
-              )}
-              <Button label="Close" onPress={close} />
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      {!!notice && (
+        <Dialog title="Coming Soon" close={() => setNotice('')}>
+          <ThemedText>{notice} is not available in this demo yet.</ThemedText>
+        </Dialog>
+      )}
     </SafeAreaView>
   );
 }
@@ -189,26 +260,34 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   content: { alignItems: 'center', paddingHorizontal: 12, paddingBottom: Spacing.four },
   page: { width: '100%', maxWidth: 560 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: -6 },
-  action: { height: 48, width: 48, justifyContent: 'center', alignItems: 'center' },
-  icon: { width: 22, height: 22 },
-  dot: { position: 'absolute', top: 9, right: 8, width: 10, height: 10, borderWidth: 1, borderRadius: 5 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  mark: { width: 34, height: 34 },
-  greeting: { flexDirection: 'row', alignItems: 'center', marginVertical: 12, gap: 12, paddingLeft: 4 },
+  greeting: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 12,
+    gap: 12,
+    paddingLeft: 4,
+  },
   leaves: { position: 'absolute', right: -12, bottom: -30, width: 76, height: 76 },
   avatar: { width: 66, height: 66 },
   search: {
-    borderWidth: 1, borderRadius: 18, flexDirection: 'row', alignItems: 'center',
-    gap: 8, paddingHorizontal: 12, marginBottom: 12,
+    borderWidth: 1,
+    borderRadius: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    marginBottom: 12,
   },
   searchIcon: { width: 18, height: 18 },
   input: { flex: 1, minWidth: 0, minHeight: 38, paddingVertical: 8, paddingHorizontal: 0 },
   row: { flexDirection: 'row', gap: Spacing.two },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, marginTop: 16, marginBottom: -4 },
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginHorizontal: -4,
+    marginTop: 16,
+    marginBottom: -4,
+  },
   cell: { width: '25%', padding: Spacing.one },
   recent: { marginTop: 12 },
-  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
-  dialog: { width: '100%', maxWidth: Controls.maxWidth, maxHeight: '90%', borderRadius: Controls.radius },
-  dialogContent: { padding: Spacing.four, gap: Spacing.three },
 });
