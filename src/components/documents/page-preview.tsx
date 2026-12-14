@@ -20,9 +20,9 @@ export function PagePreview({ file, page, zoom }: { file: VaultFile; page: numbe
   const title = file.name.replace(/\.pdf$/i, '');
   const details = page === 0 ? file.details : undefined;
   const sections =
-    details && !details.City
+    details && !file.sections[page].some((label) => label in details)
       ? Object.entries(details)
-      : file.sections[page].map((label) => [label, label === 'City' ? details?.City : null]);
+      : file.sections[page].map((label) => [label, details?.[label]]);
   return (
     <View
       style={[card, { overflow: 'hidden' }]}

@@ -92,10 +92,12 @@ export function Icon({
 }
 
 export function ModuleScreen({
+  menu = false,
   hero,
   children,
   footer,
 }: {
+  menu?: boolean;
   hero?: keyof typeof heroes;
   children: ReactNode;
   footer?: ReactNode;
@@ -110,7 +112,7 @@ export function ModuleScreen({
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag">
           <View style={styles.page}>
-            <AppHeader back={hero !== 'vault' && hero !== 'reminders'} />
+            <AppHeader back={!menu && hero !== 'vault' && hero !== 'reminders'} />
             {banner && (
               <View style={{ alignItems: 'center', gap: Spacing.one }}>
                 <Image source={banner[0]} contentFit="contain" style={{ width: '100%', height: 86 }} />

@@ -2,7 +2,8 @@ import { Image } from 'expo-image';
 import { router, usePathname } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
-import { Button } from '@/components/button';
+import { HelpContent } from '@/components/dashboard/help';
+import { NavigationDrawer } from '@/components/navigation-drawer';
 import { Dialog, Row } from '@/components/dashboard/controls';
 import { Logout } from '@/components/dashboard/logout';
 import { usePreferences } from '@/components/dashboard/preferences';
@@ -12,17 +13,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
-const links = [
-  ['Dashboard', '/dashboard'],
-  ['Choose Your Modules', '/modules'],
-  ['Settings', '/settings'],
-  ['My Account', '/account'],
-  ['Document Vault', '/documents'],
-  ['Reminders', '/reminders'],
-  ['Detected Deadlines', '/reminders/deadlines'],
-  ['Consistency Check', '/reminders/consistency'],
-] as const;
-type Panel = 'Menu' | 'Notifications' | 'Logout';
+type Panel = 'Menu' | 'Notifications' | 'Logout' | 'Help & Support';
 
 export function AppHeader({ back }: { back?: boolean }) {
   const theme = useTheme();
@@ -112,29 +103,19 @@ export function AppHeader({ back }: { back?: boolean }) {
         )}
       </View>
 
-      {panel === 'Logout' ? (
+      {panel === 'Menu' ? (
+        <NavigationDrawer
+          onClose={close}
+          onHelp={() => setPanel('Help & Support')}
+          onLogout={() => setPanel('Logout')}
+        />
+      ) : panel === 'Logout' ? (
         <Logout close={close} />
       ) : (
         panel && (
           <Dialog title={panel} close={close}>
-            {panel === 'Menu' ? (
-              <>
-                {links.map(([label, path]) =>
-                  pathname === path ? null : (
-                    <Button
-                      key={path}
-                      label={label}
-                      variant="outline"
-                      onPress={() => {
-                        close();
-                        if (path === '/dashboard') router.dismissTo(path);
-                        else router.navigate(path);
-                      }}
-                    />
-                  ),
-                )}
-                <Button label="Log Out" onPress={() => setPanel('Logout')} />
-              </>
+            {panel === 'Help & Support' ? (
+              <HelpContent />
             ) : (
               <>
                 <ThemedText type="small">

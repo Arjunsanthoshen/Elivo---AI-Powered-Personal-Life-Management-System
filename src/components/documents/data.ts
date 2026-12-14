@@ -20,7 +20,7 @@ export type VaultFile = {
   name: string;
   category: Category;
   size: string;
-  details?: Partial<Details> & { City?: string };
+  details?: Record<string, string>;
   sections: string[][];
 };
 export const policy: VaultFile = {
@@ -33,14 +33,24 @@ export const policy: VaultFile = {
     ['Benefits', 'Claims Procedure', 'Contact Information'],
   ],
 };
+export const identity = {
+  id: 'identity',
+  name: 'ID Proof.pdf',
+  category: 'Personal',
+  size: '420 KB',
+  details: { Name: 'Sam Thomas', 'Date of birth': '1998-05-18', City: 'Bengaluru' },
+  sections: [['Name', 'Date of birth', 'City']],
+} satisfies VaultFile;
+export const degree = {
+  id: 'degree',
+  name: 'Degree Certificate.pdf',
+  category: 'Education',
+  size: '2.4 MB',
+  details: { 'Degree Awarded': 'B.Tech in Computer Science' },
+  sections: [['Graduate', 'Degree Awarded', 'Certification']],
+} satisfies VaultFile;
 export const initialFiles: VaultFile[] = [
-  {
-    id: 'degree',
-    name: 'Degree Certificate.pdf',
-    category: 'Education',
-    size: '2.4 MB',
-    sections: [['Graduate', 'Degree Awarded', 'Certification']],
-  },
+  degree,
   policy,
   {
     id: 'medical',
@@ -85,6 +95,7 @@ export const initialFiles: VaultFile[] = [
     details: { City: 'Kochi' },
     sections: [['City']],
   },
+  identity,
 ];
 export const sources = {
   scan: { label: 'Scan document', file: policy },

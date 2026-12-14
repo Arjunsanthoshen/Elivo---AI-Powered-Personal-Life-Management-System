@@ -13,6 +13,14 @@ type ModuleName = (typeof modules)[number]['label'];
 const defaults = {
   name: 'Sam Thomas',
   email: 'sam@example.com',
+  birthDate: '1998-05-18',
+  gender: 'Male',
+  phone: '+91 98765 43210',
+  address: '12 Sample Lane',
+  city: 'Bengaluru',
+  degree: 'B.Tech in Computer Science',
+  institution: 'Example Institute of Technology',
+  year: '2020',
   avatar: 0,
   enabled: {
     Documents: true,
