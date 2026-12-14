@@ -1,3 +1,4 @@
+import { HelpContent } from '@/components/dashboard/help';
 import Constants from 'expo-constants';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
@@ -148,22 +149,7 @@ export default function SettingsScreen() {
               {toggle('summaries', 'Document summaries')}
             </>
           )}
-          {panel === 'Help & Support' && (
-            <>
-              <ThemedText type="smallBold">How do I restore a hidden module?</ThemedText>
-              <ThemedText>
-                Open Menu → Choose Your Modules, enable it and save your preferences.
-              </ThemedText>
-              <ThemedText type="smallBold">How do I add a reminder?</ThemedText>
-              <ThemedText>
-                Open Reminders, tap Add Reminder, then enter a title and date and save.
-              </ThemedText>
-              <ThemedText type="smallBold">Support</ThemedText>
-              <ThemedText>
-                Sample contact • support@example.com. Live support is unavailable in this demo.
-              </ThemedText>
-            </>
-          )}
+          {panel === 'Help & Support' && <HelpContent />}
           {panel === 'About' && (
             <>
               <ThemedText type="smallBold">
