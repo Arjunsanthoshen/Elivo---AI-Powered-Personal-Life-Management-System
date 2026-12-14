@@ -39,6 +39,7 @@ function SessionStack() {
             <Stack.Screen name="select-information" />
             <Stack.Screen name="resume-preview" />
             <Stack.Screen name="documents" />
+            <Stack.Screen name="journal" />
             <Stack.Screen name="reminders" />
             <Stack.Screen name="settings" />
             <Stack.Screen name="modules" />
