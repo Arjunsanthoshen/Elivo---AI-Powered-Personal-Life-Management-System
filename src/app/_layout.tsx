@@ -35,6 +35,7 @@ function SessionStack() {
           </Stack.Protected>
           <Stack.Protected guard={signedIn}>
             <Stack.Screen name="dashboard" />
+            <Stack.Screen name="finance" />
             <Stack.Screen name="resume-setup" />
             <Stack.Screen name="select-information" />
             <Stack.Screen name="resume-preview" />
