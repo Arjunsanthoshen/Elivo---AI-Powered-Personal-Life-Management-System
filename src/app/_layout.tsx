@@ -1,3 +1,5 @@
+import { PreferencesProvider } from '@/components/dashboard/preferences';
+import { VaultProvider } from '@/components/documents/vault';
 import { Stack } from 'expo-router';
 
 import { SessionProvider, useSession } from '@/auth/session';
@@ -10,7 +12,9 @@ export default function RootLayout() {
   return (
     <AppearanceProvider>
       <SessionProvider>
-        <SessionStack />
+        <PreferencesProvider>
+          <SessionStack />
+        </PreferencesProvider>
       </SessionProvider>
     </AppearanceProvider>
   );
@@ -21,19 +25,23 @@ function SessionStack() {
 
   return (
     <ReminderProvider key={String(signedIn)}>
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Protected guard={!signedIn}>
-          <Stack.Screen name="index" />
-          <Stack.Screen name="register" />
-          <Stack.Screen name="forgot-password" />
-        </Stack.Protected>
-        <Stack.Protected guard={signedIn}>
-          <Stack.Screen name="dashboard" />
-          <Stack.Screen name="documents" />
-          <Stack.Screen name="reminders" />
-          <Stack.Screen name="settings" options={{ headerShown: true, title: 'Settings' }} />
-        </Stack.Protected>
-      </Stack>
+      <VaultProvider>
+        <Stack screenOptions={{ headerShown: false }}>
+          <Stack.Protected guard={!signedIn}>
+            <Stack.Screen name="index" />
+            <Stack.Screen name="register" />
+            <Stack.Screen name="forgot-password" />
+          </Stack.Protected>
+          <Stack.Protected guard={signedIn}>
+            <Stack.Screen name="dashboard" />
+            <Stack.Screen name="documents" />
+            <Stack.Screen name="reminders" />
+            <Stack.Screen name="settings" />
+            <Stack.Screen name="modules" />
+            <Stack.Screen name="account" />
+          </Stack.Protected>
+        </Stack>
+      </VaultProvider>
     </ReminderProvider>
   );
 }
