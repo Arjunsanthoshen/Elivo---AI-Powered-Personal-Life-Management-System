@@ -6,7 +6,7 @@ import { SessionProvider, useSession } from '@/auth/session';
 import { ReminderProvider } from '@/components/reminders/store';
 import { AppearanceProvider } from '@/components/appearance-provider';
 
-export const unstable_settings = { anchor: 'dashboard' };
+export const unstable_settings = { anchor: 'index' };
 
 export default function RootLayout() {
   return (
@@ -39,6 +39,7 @@ function SessionStack() {
             <Stack.Screen name="select-information" />
             <Stack.Screen name="resume-preview" />
             <Stack.Screen name="documents" />
+            <Stack.Screen name="health" />
             <Stack.Screen name="journal" />
             <Stack.Screen name="reminders" />
             <Stack.Screen name="settings" />

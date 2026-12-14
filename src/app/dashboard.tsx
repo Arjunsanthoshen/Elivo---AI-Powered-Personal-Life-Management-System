@@ -65,6 +65,7 @@ export default function DashboardScreen() {
   function openModule(name: string) {
     Keyboard.dismiss();
     if (name === 'Documents') router.push('/documents');
+    else if (name === 'Health') router.push('/health');
     else if (name === 'Autofill') router.push('/autofill');
     else if (name === 'Journal') router.push('/journal');
     else if (name === 'Reminders') router.push('/reminders');
