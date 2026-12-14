@@ -67,6 +67,7 @@ export default function DashboardScreen() {
     if (name === 'Documents') router.push('/documents');
     else if (name === 'Finance' || name === 'Expenses') router.push('/finance');
     else if (name === 'Health') router.push('/health');
+    else if (name === 'Food & Calories') router.push('/food');
     else if (name === 'Autofill') router.push('/autofill');
     else if (name === 'Journal') router.push('/journal');
     else if (name === 'Reminders') router.push('/reminders');
