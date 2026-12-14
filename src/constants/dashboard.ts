@@ -1,32 +1,50 @@
-const documents = require('@/assets/images/dashboard/documents.png');
-const calendar = require('@/assets/images/dashboard/calendar.png');
-const finance = require('@/assets/images/dashboard/finance.png');
-
-export const summaries = [
-  { label: 'Documents', value: '128', icon: documents },
-  { label: 'Reminders', value: '7', icon: calendar },
-  { label: 'Expenses', value: '₹12,450', icon: finance },
-];
+export const documents = require('@/assets/images/dashboard/documents.png');
+export const calendar = require('@/assets/images/dashboard/calendar.png');
+export const finance = require('@/assets/images/dashboard/finance.png');
 
 export const modules = [
-  { label: 'Documents', icon: require('@/assets/images/dashboard/file.png') },
-  { label: 'Journal', icon: require('@/assets/images/dashboard/journal.png') },
-  { label: 'Finance', icon: finance },
-  { label: 'Health', icon: require('@/assets/images/dashboard/health.png') },
-  { label: 'Family', icon: require('@/assets/images/dashboard/family.png') },
-  { label: 'Resume', icon: require('@/assets/images/dashboard/resume.png') },
-  { label: 'Chatbot', icon: require('@/assets/images/dashboard/chat.png') },
-  { label: 'Goals', icon: require('@/assets/images/dashboard/goals.png') },
+  {
+    label: 'Documents',
+    icon: require('@/assets/images/dashboard/file.png'),
+    description: 'Store and manage important documents.',
+  },
+  {
+    label: 'Journal',
+    icon: require('@/assets/images/dashboard/journal.png'),
+    description: 'Write, reflect, and track your daily life.',
+  },
+  { label: 'Finance', icon: finance, description: 'Track expenses and budgets.' },
+  {
+    label: 'Health',
+    icon: require('@/assets/images/dashboard/health.png'),
+    description: 'Log health data and medical records.',
+  },
+  {
+    label: 'Family',
+    icon: require('@/assets/images/dashboard/family.png'),
+    description: 'Manage family information and tasks.',
+  },
+  {
+    label: 'Resume',
+    icon: require('@/assets/images/dashboard/resume.png'),
+    description: 'Create and maintain your resume.',
+  },
+  {
+    label: 'Autofill',
+    icon: 'bolt',
+    description: 'Fill out forms using your saved details.',
+  },
+  {
+    label: 'Chatbot',
+    icon: require('@/assets/images/dashboard/chat.png'),
+    description: 'Get AI assistance for your daily life.',
+  },
 ] as const;
+export const goals = { label: 'Goals', icon: require('@/assets/images/dashboard/goals.png') };
 
-export const reminder = {
-  label: 'Reminder: Doctor Appointment',
-  time: 'Tomorrow, 10:00 AM',
-  icon: calendar,
-};
-
-export const activities = [
-  { label: 'Added “Aadhaar Card.pdf”', time: 'Today, 9:42 AM', icon: documents },
-  { label: 'Recorded expense: ₹1,200', time: 'Today, 8:15 AM', icon: require('@/assets/images/dashboard/rupee.png') },
-  reminder,
+export const avatars = [
+  require('@/assets/images/dashboard/avatar.png'),
+  require('@/assets/images/dashboard/leaves.png'),
+  require('@/assets/images/elivo.png'),
 ];
+export const languages = ['English (India)', 'हिन्दी', 'മലയാളം', 'தமிழ்'];

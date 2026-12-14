@@ -2,6 +2,7 @@ import { Image } from 'expo-image';
 import { type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { Glyph } from '@/components/dashboard/controls';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -27,14 +28,22 @@ export function SummaryCard({ label, icon, value, onPress }: Item & Action & { v
   );
 }
 
-export function ModuleCard({ label, icon, onPress }: Item & Action) {
+export function ModuleIcon({ icon, size }: { icon: number | 'bolt'; size: number }) {
+  return icon === 'bolt' ? (
+    <Glyph ios="bolt.fill" icon="bolt" size={size} />
+  ) : (
+    <Image source={icon} style={{ width: size, height: size }} />
+  );
+}
+
+export function ModuleCard({ label, icon, onPress }: { label: string; icon: number | 'bolt' } & Action) {
   const surface = useCardStyle();
   return (
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [surface, styles.center, styles.module, pressed && styles.pressed]}>
-      <Image source={icon} style={styles.moduleIcon} />
+      <ModuleIcon icon={icon} size={32} />
       <ThemedText style={styles.label} adjustsFontSizeToFit numberOfLines={1}>{label}</ThemedText>
     </Pressable>
   );
@@ -84,7 +93,6 @@ const styles = StyleSheet.create({
   summary: { minHeight: 102, gap: Spacing.one },
   summaryIcon: { width: 29, height: 29, marginBottom: 3 },
   module: { minHeight: 82, gap: Spacing.two },
-  moduleIcon: { width: 32, height: 32 },
   label: { ...Typography.compact, fontWeight: '600', textAlign: 'center', width: '100%', letterSpacing: -0.3 },
   pressed: { opacity: 0.65 },
   heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4, minHeight: 38 },

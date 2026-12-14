@@ -1,22 +1,41 @@
 import { Image } from 'expo-image';
 import { router, usePathname } from 'expo-router';
 import { useState } from 'react';
-import { Keyboard, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-
-import { useSession } from '@/auth/session';
+import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { Button } from '@/components/button';
+import { Dialog, Row } from '@/components/dashboard/controls';
+import { Logout } from '@/components/dashboard/logout';
+import { usePreferences } from '@/components/dashboard/preferences';
+import { formatDate } from '@/components/reminders/data';
+import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
-import { activities, reminder } from '@/constants/dashboard';
-import { Controls, Spacing, Typography } from '@/constants/theme';
+import { Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
-export type Panel = { title: string; message?: string; menu?: boolean };
+const links = [
+  ['Dashboard', '/dashboard'],
+  ['Choose Your Modules', '/modules'],
+  ['Settings', '/settings'],
+  ['My Account', '/account'],
+  ['Document Vault', '/documents'],
+  ['Reminders', '/reminders'],
+  ['Detected Deadlines', '/reminders/deadlines'],
+  ['Consistency Check', '/reminders/consistency'],
+] as const;
+type Panel = 'Menu' | 'Notifications' | 'Logout';
 
 export function AppHeader({ back }: { back?: boolean }) {
   const theme = useTheme();
   const pathname = usePathname();
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [unread, setUnread] = useState(true);
+  const { prefs, read, markRead } = usePreferences();
+  const { items } = useReminders();
+  const upcoming = items
+    .filter((item) => !item.completed)
+    .sort((a, b) => a.due - b.due)
+    .slice(0, 3);
+  const unread = prefs.notifications && !read && upcoming.length > 0;
+  const close = () => setPanel(null);
   function show(value: Panel) {
     Keyboard.dismiss();
     setPanel(value);
@@ -32,7 +51,13 @@ export function AppHeader({ back }: { back?: boolean }) {
             onPress={() =>
               router.canGoBack()
                 ? router.back()
-                : router.replace(pathname.startsWith('/reminders/') ? '/reminders' : '/documents')
+                : router.replace(
+                    pathname.startsWith('/reminders/')
+                      ? '/reminders'
+                      : pathname.startsWith('/documents/')
+                        ? '/documents'
+                        : '/dashboard',
+                  )
             }>
             <Image
               source={require('@/assets/images/documents/back.png')}
@@ -45,7 +70,7 @@ export function AppHeader({ back }: { back?: boolean }) {
             accessibilityRole="button"
             accessibilityLabel="Menu"
             style={styles.action}
-            onPress={() => show({ title: 'Menu', menu: true })}>
+            onPress={() => show('Menu')}>
             <Image
               source={require('@/assets/images/dashboard/menu.png')}
               tintColor={theme.icon}
@@ -62,11 +87,13 @@ export function AppHeader({ back }: { back?: boolean }) {
         ) : (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={unread ? 'Notifications, 1 unread' : 'Notifications'}
+            accessibilityLabel={
+              unread ? `Notifications, ${upcoming.length} unread` : 'Notifications'
+            }
             style={styles.action}
             onPress={() => {
-              setUnread(false);
-              show({ title: 'Notifications', message: reminder.label + '\n' + reminder.time });
+              markRead();
+              show('Notifications');
             }}>
             <Image
               source={require('@/assets/images/dashboard/bell.png')}
@@ -75,92 +102,62 @@ export function AppHeader({ back }: { back?: boolean }) {
             />
             {unread && (
               <View
-                style={[styles.dot, { backgroundColor: theme.unread, borderColor: theme.background }]}
+                style={[
+                  styles.dot,
+                  { backgroundColor: theme.unread, borderColor: theme.background },
+                ]}
               />
             )}
           </Pressable>
         )}
       </View>
-      {!back && <DashboardDialog panel={panel} close={() => setPanel(null)} />}
-    </>
-  );
-}
 
-export function DashboardDialog({ panel, close }: { panel: Panel | null; close: () => void }) {
-  const theme = useTheme();
-  const pathname = usePathname();
-  const { signOut } = useSession();
-  return (
-    <Modal transparent visible={!!panel} animationType="fade" onRequestClose={close}>
-      <View style={[styles.overlay, { backgroundColor: theme.scrim }]}>
-        <Pressable accessibilityLabel="Dismiss" style={StyleSheet.absoluteFill} onPress={close} />
-        <View style={[styles.dialog, { backgroundColor: theme.card }]}>
-          <ScrollView contentContainerStyle={styles.dialogContent}>
-            <ThemedText accessibilityRole="header" style={Typography.heading}>
-              {panel?.title}
-            </ThemedText>
-            {panel?.menu ? (
+      {panel === 'Logout' ? (
+        <Logout close={close} />
+      ) : (
+        panel && (
+          <Dialog title={panel} close={close}>
+            {panel === 'Menu' ? (
               <>
-                {pathname !== '/dashboard' && (
-                  <Button
-                    label="Dashboard"
-                    onPress={() => {
-                      close();
-                      router.dismissTo('/dashboard');
-                    }}
-                  />
+                {links.map(([label, path]) =>
+                  pathname === path ? null : (
+                    <Button
+                      key={path}
+                      label={label}
+                      variant="outline"
+                      onPress={() => {
+                        close();
+                        if (path === '/dashboard') router.dismissTo(path);
+                        else router.navigate(path);
+                      }}
+                    />
+                  ),
                 )}
-                {pathname !== '/reminders' && (
-                  <Button
-                    label="Reminders"
-                    onPress={() => {
-                      close();
-                      router.push('/reminders');
-                    }}
-                  />
-                )}
-                <Button
-                  label="Detected Deadlines"
-                  variant="outline"
-                  onPress={() => {
-                    close();
-                    router.push('/reminders/deadlines');
-                  }}
-                />
-                <Button
-                  label="Consistency Check"
-                  variant="outline"
-                  onPress={() => {
-                    close();
-                    router.push('/reminders/consistency');
-                  }}
-                />
-                <Button
-                  label="Settings"
-                  onPress={() => {
-                    close();
-                    router.push('/settings');
-                  }}
-                />
-                <Button label="Log Out" variant="outline" onPress={signOut} />
+                <Button label="Log Out" onPress={() => setPanel('Logout')} />
               </>
-            ) : panel?.message ? (
-              <ThemedText>{panel.message}</ThemedText>
             ) : (
-              activities.map(({ label, time }) => (
-                <View key={label}>
-                  <ThemedText type="smallBold">{label}</ThemedText>
-                  <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                    {time}
-                  </ThemedText>
-                </View>
-              ))
+              <>
+                <ThemedText type="small">
+                  Demo reminders • {prefs.notifications ? 'Alerts enabled' : 'Alerts muted'}
+                </ThemedText>
+                {!upcoming.length && <ThemedText>No pending reminders.</ThemedText>}
+                {upcoming.map(({ id, title, due }) => (
+                  <Row
+                    key={id}
+                    title={title}
+                    detail={formatDate(due)}
+                    onPress={() => {
+                      close();
+                      router.push({ pathname: '/reminders/details', params: { id } });
+                    }}
+                  />
+                ))}
+              </>
             )}
-            <Button label="Close" onPress={close} />
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+          </Dialog>
+        )
+      )}
+    </>
   );
 }
 const styles = StyleSheet.create({
@@ -183,12 +180,4 @@ const styles = StyleSheet.create({
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   mark: { width: 34, height: 34 },
-  overlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
-  dialog: {
-    width: '100%',
-    maxWidth: Controls.maxWidth,
-    maxHeight: '90%',
-    borderRadius: Controls.radius,
-  },
-  dialogContent: { padding: Spacing.four, gap: Spacing.three },
 });

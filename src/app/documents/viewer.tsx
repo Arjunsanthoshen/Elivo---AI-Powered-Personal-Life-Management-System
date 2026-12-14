@@ -81,7 +81,9 @@ export default function Viewer() {
           accessibilityRole="button"
           hitSlop={8}
           onPress={share}>
-          <Icon name="share" size={24} />
+          <ThemedText type="smallBold" themeColor="accent">
+            Share
+          </ThemedText>
         </Pressable>
         <Pressable
           accessibilityLabel={zoom ? 'Reset zoom' : 'Zoom in'}
