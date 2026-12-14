@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
@@ -15,7 +16,7 @@ import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
 
 const actions = [
-  ['Personal Info', 'Update your name and email.', 'person', 'person'],
+  ['Personal Info', 'Personal details, contact and education.', 'person', 'person'],
   ['Change Password', 'Set a new demo password.', 'lock', 'lock'],
   ['Connected Accounts', 'Manage sample connections.', 'link', 'link'],
   ['Data & Storage', 'Review your data and storage space.', 'externaldrive', 'database'],
@@ -148,7 +149,7 @@ export default function Account() {
                   color={title === 'Logout' ? theme.error : theme.accent}
                 />
               }
-              onPress={() => setPanel(title)}
+              onPress={() => title === 'Personal Info' ? router.push('/profile') : setPanel(title)}
             />
           </View>
         ))}

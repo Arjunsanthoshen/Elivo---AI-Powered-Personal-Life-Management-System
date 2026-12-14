@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
@@ -14,7 +14,8 @@ import { useTheme } from '@/hooks/use-theme';
 export default function DocumentList() {
   const { files } = useVault();
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<Filter>('All');
+  const { category } = useLocalSearchParams<{ category?: string }>();
+  const [filter, setFilter] = useState<Filter>(category === 'Personal' ? 'Personal' : 'All');
   const theme = useTheme();
   const card = useCardStyle();
   const query = search.trim().toLowerCase();

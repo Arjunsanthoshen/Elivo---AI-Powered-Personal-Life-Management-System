@@ -1,4 +1,4 @@
-import { PreferencesProvider } from '@/components/dashboard/preferences';
+import { PreferencesProvider, usePreferences } from '@/components/dashboard/preferences';
 import { VaultProvider } from '@/components/documents/vault';
 import { Stack } from 'expo-router';
 
@@ -21,6 +21,7 @@ export default function RootLayout() {
 }
 
 function SessionStack() {
+  const { prefs } = usePreferences();
   const { signedIn } = useSession();
 
   return (
@@ -39,6 +40,11 @@ function SessionStack() {
             <Stack.Screen name="settings" />
             <Stack.Screen name="modules" />
             <Stack.Screen name="account" />
+            <Stack.Screen name="profile" />
+            <Stack.Screen name="edit-information" />
+            <Stack.Protected guard={prefs.enabled.Autofill}>
+              <Stack.Screen name="autofill" />
+            </Stack.Protected>
           </Stack.Protected>
         </Stack>
       </VaultProvider>

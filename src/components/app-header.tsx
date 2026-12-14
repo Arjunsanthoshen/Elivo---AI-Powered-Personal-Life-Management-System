@@ -17,6 +17,8 @@ const links = [
   ['Choose Your Modules', '/modules'],
   ['Settings', '/settings'],
   ['My Account', '/account'],
+  ['Personal Profile', '/profile'],
+  ['Form Autofill', '/autofill'],
   ['Document Vault', '/documents'],
   ['Reminders', '/reminders'],
   ['Detected Deadlines', '/reminders/deadlines'],
@@ -120,7 +122,7 @@ export function AppHeader({ back }: { back?: boolean }) {
             {panel === 'Menu' ? (
               <>
                 {links.map(([label, path]) =>
-                  pathname === path ? null : (
+                  pathname === path || (path === '/autofill' && !prefs.enabled.Autofill) ? null : (
                     <Button
                       key={path}
                       label={label}
