@@ -71,6 +71,7 @@ export default function DashboardScreen() {
     else if (name === 'Autofill') router.push('/autofill');
     else if (name === 'Journal') router.push('/journal');
     else if (name === 'Reminders') router.push('/reminders');
+    else if (name === 'Family') router.push('/family');
     else if (name === 'Goals') router.push('/goals');
     else if (name === 'Resume') router.push('./resume-setup');
     else setNotice(name);
