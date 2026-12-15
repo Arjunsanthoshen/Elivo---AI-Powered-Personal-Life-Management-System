@@ -21,6 +21,7 @@ export default function AppGroupLayout() {
       <Stack.Screen name="health" />
       <Stack.Screen name="journal" />
       <Stack.Screen name="reminders" />
+      <Stack.Screen name="family" />
       <Stack.Screen name="settings" />
       <Stack.Screen name="modules" />
       <Stack.Screen name="account" />
