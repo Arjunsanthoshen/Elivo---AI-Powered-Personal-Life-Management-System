@@ -45,6 +45,8 @@ export function AppHeader({ back }: { back?: boolean }) {
                 : router.replace(
                     pathname.startsWith('/reminders/')
                       ? '/reminders'
+                      : pathname.startsWith('/goals/')
+                        ? '/goals'
                       : pathname.startsWith('/documents/')
                         ? '/documents'
                         : pathname.startsWith('/food/')
