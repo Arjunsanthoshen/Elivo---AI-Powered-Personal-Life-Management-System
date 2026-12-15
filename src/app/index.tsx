@@ -34,7 +34,9 @@ export default function LoginScreen() {
     setSubmitted(true);
     if (emailIssue || !password.trim()) return;
 
-    if (!(await signIn(username.trim(), password))) {
+    if (await signIn(username.trim(), password)) {
+      router.replace('/dashboard');
+    } else {
       setNotice('Incorrect email or password. For this demo, use demo and 123.');
     }
   }
