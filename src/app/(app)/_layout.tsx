@@ -1,10 +1,29 @@
 import { Stack } from 'expo-router';
 
-import { usePreferences } from '@/components/dashboard/preferences';
+import { useSession } from '@/auth/session';
+import { VaultProvider } from '@/components/documents/vault';
+import { FoodLogProvider } from '@/components/food/store';
+import { ReminderProvider } from '@/components/reminders/store';
+import { PreferencesProvider, usePreferences } from '@/components/dashboard/preferences';
 
 export const unstable_settings = { anchor: 'dashboard' };
 
 export default function AppGroupLayout() {
+  const { session } = useSession();
+  return (
+    <PreferencesProvider key={session?.user.id}>
+      <ReminderProvider>
+        <VaultProvider>
+          <FoodLogProvider>
+            <AppStack />
+          </FoodLogProvider>
+        </VaultProvider>
+      </ReminderProvider>
+    </PreferencesProvider>
+  );
+}
+
+function AppStack() {
   const { prefs } = usePreferences();
 
   return (

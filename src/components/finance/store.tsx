@@ -1,3 +1,4 @@
+import { useSession } from '@/auth/session';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, type PropsWithChildren, useContext, useEffect, useRef, useState } from 'react';
 
@@ -6,7 +7,6 @@ import type { PlannedExpense, Transaction } from './model';
 type Data = { transactions: Transaction[]; planned: PlannedExpense[] };
 type Status = 'loading' | 'ready' | 'error';
 const empty: Data = { transactions: [], planned: [] };
-const storageKey = 'elivo.finance.v1';
 const Context = createContext<{
   data: Data;
   status: Status;
@@ -14,6 +14,8 @@ const Context = createContext<{
 } | null>(null);
 
 export function FinanceProvider({ children }: PropsWithChildren) {
+  const { session } = useSession();
+  const storageKey = `elivo.finance.v1.${session?.user.id ?? 'guest'}`;
   const [data, setData] = useState(empty);
   const [status, setStatus] = useState<Status>('loading');
   const current = useRef(empty);
@@ -30,7 +32,7 @@ export function FinanceProvider({ children }: PropsWithChildren) {
       setStatus('ready');
     }).catch(() => { if (active) setStatus('error'); });
     return () => { active = false; };
-  }, []);
+  }, [storageKey]);
 
   async function update(change: (previous: Data) => Data) {
     if (status !== 'ready') throw new Error('Finance data unavailable');

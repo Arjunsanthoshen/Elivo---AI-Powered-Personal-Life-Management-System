@@ -3,23 +3,23 @@ import { type ComponentRef, useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { AuthDialog, AuthScreen } from '@/auth/auth-screen';
-import { useSession } from '@/auth/session';
+import { useAuthRequest } from '@/auth/use-auth-request';
 import { emailError } from '@/auth/validation';
 import { Button } from '@/components/button';
 import { FormInput } from '@/components/form-input';
 import { Controls, Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { supabase } from '@/lib/supabase';
 
 export default function LoginScreen() {
   const theme = useTheme();
   const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
-  const { signIn } = useSession();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [submitted, setSubmitted] = useState(false);
-  const [notice, setNotice] = useState('');
+  const { busy, notice, setNotice, run } = useAuthRequest();
   const [googleOpen, setGoogleOpen] = useState(false);
-  const emailIssue = emailError(username, true);
+  const emailIssue = emailError(username);
 
   function navigate(path: '/register' | '/forgot-password') {
     Keyboard.dismiss();
@@ -34,11 +34,10 @@ export default function LoginScreen() {
     setSubmitted(true);
     if (emailIssue || !password.trim()) return;
 
-    if (await signIn(username.trim(), password)) {
-      router.replace('/dashboard');
-    } else {
-      setNotice('Incorrect email or password. For this demo, use demo and 123.');
-    }
+    await run(async () => {
+      const { error } = await supabase.auth.signInWithPassword({ email: username.trim(), password });
+      if (error) throw error;
+    }, 'Could not log in. Please try again.');
   }
 
   return (
@@ -79,6 +78,7 @@ export default function LoginScreen() {
       </View>
       <Pressable
         accessibilityRole="button"
+        disabled={busy}
         style={styles.forgot}
         onPress={() => navigate('/forgot-password')}>
         <Text style={[Typography.link, { color: theme.accent }]}>Forgot Password?</Text>
@@ -91,8 +91,8 @@ export default function LoginScreen() {
         </Text>
       )}
       <View style={styles.actions}>
-        <Button label="Log In" onPress={login} />
-        <Button label="Create Account" variant="outline" onPress={() => navigate('/register')} />
+        <Button disabled={busy} label={busy ? 'Logging in…' : 'Log In'} onPress={login} />
+        <Button disabled={busy} label="Create Account" variant="outline" onPress={() => navigate('/register')} />
       </View>
       <View style={styles.divider}>
         <View style={[styles.line, { backgroundColor: theme.border }]} />
@@ -110,8 +110,8 @@ export default function LoginScreen() {
       />
       {googleOpen && (
         <AuthDialog
-          title="Google sign-in demo"
-          message="This is a mock sign-in. No Google account was accessed. Use demo and 123 to log in."
+          title="Google sign-in unavailable"
+          message="Google sign-in hasn’t been configured. Please use your email and password."
           onClose={() => setGoogleOpen(false)}
         />
       )}
