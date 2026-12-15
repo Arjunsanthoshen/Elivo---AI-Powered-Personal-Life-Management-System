@@ -26,12 +26,13 @@ export function backToLogin() {
 
 type Props = {
   title?: string;
+  hideBack?: boolean;
   description: string;
   illustration: number;
   children: ReactNode;
 };
 
-export function AuthScreen({ title, description, illustration, children }: Props) {
+export function AuthScreen({ title, hideBack, description, illustration, children }: Props) {
   const theme = useTheme();
   const secondary = !!title;
   const tagline = (
@@ -47,7 +48,7 @@ export function AuthScreen({ title, description, illustration, children }: Props
           showsVerticalScrollIndicator={false}>
           <View style={styles.panel}>
             <View style={styles.brand}>
-              {secondary && (
+              {secondary && !hideBack && (
                 <Pressable
                   accessibilityLabel="Back to login"
                   accessibilityRole="button"

@@ -8,6 +8,19 @@ Keep routes and layouts in `src/app`, shared UI in `src/components`, and reusabl
 
 Run `npx tsc --noEmit` to check types.
 
+## Supabase authentication
+
+Copy `.env.example` to `.env` if needed. Set the project URL and publishable key, then restart Expo. Only use public client values in `EXPO_PUBLIC_*` variables.
+
+1. Enable the Email provider and new user registration in Supabase Auth. With Confirm Email enabled, a new user must confirm before gaining access. Keep the standard confirmation and recovery links using `{{ .ConfirmationURL }}`.
+2. Under Authentication → URL Configuration, add the exact callback for each environment to Redirect URLs. Installed builds use `elivo://auth-callback`. Expo Go uses `exp://<Metro-host>:<port>/--/auth-callback` for a local HTTP server. Use the host and port from the Expo Go QR link and update the entry if the host changes. Web uses `<web-origin>/auth-callback`.
+3. Enable **Require current password when changing password** to enforce the current password field in My Account.
+4. Ensure `public.profiles.user_id` is unique or primary, the other required fields have defaults, and authenticated users can insert their own row under RLS (`auth.uid() = user_id`). The app inserts just the user ID and ignores conflicts. Registration stores the name in Auth metadata as `full_name`. Profile edits and module data stay local to the account on this device. Old unscoped demo records remain untouched.
+
+Open the latest email link in the same app installation or browser that made the request. PKCE needs the locally saved verifier. Some mail clients block custom schemes. Test installed builds with the `elivo` scheme before release.
+
+To check the flow, register a test user and confirm the email, restart the app, then log out and try opening `/dashboard`. Verify that login is required. Request a password reset, open the link, restart during recovery and confirm that the app still asks for a new password. After saving, log out and sign in with the new password. Verify that an existing profile remains unchanged on subsequent logins.
+
 ## Appearance and theme tokens
 
 Open **Dashboard → Menu → Settings → Appearance**. System follows the device and falls back to light when no preference is available. Light and Dark override the device. The choice applies across login sessions on this installation.

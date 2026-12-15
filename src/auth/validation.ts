@@ -1,7 +1,6 @@
-export function emailError(input: string, allowDemo = false) {
+export function emailError(input: string) {
   const email = input.trim();
   if (!email) return 'Enter your email address.';
-  if (allowDemo && email === 'demo') return;
 
   const [name, domain, ...extra] = email.split('@');
   if (

@@ -1,14 +1,17 @@
 import { Image } from 'expo-image';
+import { createURL } from 'expo-linking';
 import { type ComponentRef, useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { AuthDialog, AuthScreen, backToLogin, LoginLink } from '@/auth/auth-screen';
+import { useAuthRequest } from '@/auth/use-auth-request';
 import { registrationErrors } from '@/auth/validation';
 import { Button } from '@/components/button';
 import { FormInput } from '@/components/form-input';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { supabase } from '@/lib/supabase';
 
 export default function RegisterScreen() {
   const theme = useTheme();
@@ -24,11 +27,21 @@ export default function RegisterScreen() {
   const [dialog, setDialog] = useState<'terms' | 'success' | null>(null);
   const errors = registrationErrors({ name, email, password, confirm, accepted });
 
+  const { busy, notice, run } = useAuthRequest();
+
   function signUp() {
     Keyboard.dismiss();
     setSubmitted(true);
     if (Object.values(errors).some(Boolean)) return;
-    setDialog('success');
+    void run(async () => {
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: { data: { full_name: name.trim() }, emailRedirectTo: createURL('auth-callback') },
+      });
+      if (error) throw error;
+      if (!data.session) setDialog('success');
+    }, 'Could not create your account. Please try again.');
   }
 
   return (
@@ -132,19 +145,20 @@ export default function RegisterScreen() {
           </ThemedText>
         )}
       </View>
-      <Button label="Sign Up" onPress={signUp} />
+      {notice && <ThemedText accessibilityRole="alert" themeColor="error">{notice}</ThemedText>}
+      <Button disabled={busy} label={busy ? 'Creating account…' : 'Sign Up'} onPress={signUp} />
       <LoginLink register />
       {dialog === 'terms' && (
         <AuthDialog
           title="Terms & Privacy Policy"
-          message="Demo placeholder. The full terms and privacy policy are not available yet. Checking this box only tests the registration form."
+          message="The full terms and privacy policy are not available yet."
           onClose={() => setDialog(null)}
         />
       )}
       {dialog === 'success' && (
         <AuthDialog
-          title="Demo registration complete"
-          message="No account was created or saved. Use demo and 123 to log in."
+          title="Check your email"
+          message="Open the confirmation link on this device to finish signing up. If you already have an account, log in instead."
           action="Back to Login"
           onClose={backToLogin}
         />

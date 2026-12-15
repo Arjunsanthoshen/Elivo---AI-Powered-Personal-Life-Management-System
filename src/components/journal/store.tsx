@@ -1,8 +1,8 @@
+import { useSession } from '@/auth/session';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, type PropsWithChildren, useContext, useEffect, useRef, useState } from 'react';
 
 export type Entry = { id: string; title: string; body: string; date: number };
-const storageKey = 'elivo.journal';
 const Context = createContext<{
   entries: Entry[];
   status: 'loading' | 'ready' | 'error';
@@ -10,6 +10,8 @@ const Context = createContext<{
 } | null>(null);
 
 export function JournalProvider({ children }: PropsWithChildren) {
+  const { session } = useSession();
+  const storageKey = `elivo.journal.${session?.user.id ?? 'guest'}`;
   const [entries, setEntries] = useState<Entry[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const current = useRef<Entry[]>([]);
@@ -25,7 +27,7 @@ export function JournalProvider({ children }: PropsWithChildren) {
       setStatus('ready');
     }).catch(() => { if (active) setStatus('error'); });
     return () => { active = false; };
-  }, []);
+  }, [storageKey]);
 
   async function save(entry: Entry) {
     if (status !== 'ready') throw new Error('Journal unavailable');
