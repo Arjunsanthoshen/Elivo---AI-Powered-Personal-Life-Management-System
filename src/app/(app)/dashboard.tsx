@@ -65,6 +65,7 @@ export default function DashboardScreen() {
   function openModule(name: string) {
     Keyboard.dismiss();
     if (name === 'Documents') router.push('/documents');
+    else if (name === 'Finance' || name === 'Expenses') router.push('/finance');
     else if (name === 'Health') router.push('/health');
     else if (name === 'Food & Calories') router.push('/food');
     else if (name === 'Autofill') router.push('/autofill');
