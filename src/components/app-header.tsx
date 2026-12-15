@@ -47,6 +47,8 @@ export function AppHeader({ back }: { back?: boolean }) {
                       ? '/reminders'
                       : pathname.startsWith('/family/')
                         ? '/family'
+                        : pathname.startsWith('/goals/')
+                          ? '/goals'
                       : pathname.startsWith('/documents/')
                         ? '/documents'
                         : pathname.startsWith('/food/')
