@@ -1,3 +1,4 @@
+import { useSession } from '@/auth/session';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   createContext,
@@ -55,7 +56,6 @@ type State = {
   markRead: () => void;
 };
 const Context = createContext<State | null>(null);
-const key = 'elivo.preferences.v1';
 
 function restore(raw: string | null): Preferences {
   const result: Preferences = { ...defaults, enabled: { ...defaults.enabled } };
@@ -74,6 +74,9 @@ function restore(raw: string | null): Preferences {
 }
 
 export function PreferencesProvider({ children }: PropsWithChildren) {
+  const { session } = useSession();
+  const initialUser = useRef(session?.user);
+  const key = `elivo.preferences.v1.${session?.user.id ?? 'guest'}`;
   const [prefs, setPrefs] = useState<Preferences | null>(null);
   const [error, setError] = useState(false);
   const [read, markRead] = useState(false);
@@ -82,7 +85,16 @@ export function PreferencesProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let active = true;
     AsyncStorage.getItem(key)
-      .then(restore)
+      .then((raw) => {
+        const value = restore(raw);
+        const user = initialUser.current;
+        if (!raw && user) {
+          const name = user.user_metadata.full_name;
+          value.name = typeof name === 'string' && name.trim() ? name : user.email?.split('@')[0] || 'Elivo';
+          value.email = user.email ?? '';
+        }
+        return value;
+      })
       .catch(() => {
         if (active) setError(true);
         return defaults;
@@ -96,7 +108,7 @@ export function PreferencesProvider({ children }: PropsWithChildren) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [key]);
   function save(patch: Partial<Preferences>) {
     const next = { ...current.current, ...patch };
     current.current = next;

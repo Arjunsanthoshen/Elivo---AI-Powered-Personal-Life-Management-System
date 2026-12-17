@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
+import { PasswordForm } from '@/auth/password-form';
 import { emailError } from '@/auth/validation';
 import { Button } from '@/components/button';
 import { Dialog, Glyph, Heading, Row } from '@/components/dashboard/controls';
@@ -17,7 +18,7 @@ import { useTheme } from '@/hooks/use-theme';
 
 const actions = [
   ['Personal Info', 'Personal details, contact and education.', 'person', 'person'],
-  ['Change Password', 'Set a new demo password.', 'lock', 'lock'],
+  ['Change Password', 'Set a new account password.', 'lock', 'lock'],
   ['Connected Accounts', 'Manage sample connections.', 'link', 'link'],
   ['Data & Storage', 'Review your data and storage space.', 'externaldrive', 'database'],
   ['Logout', 'Sign out of your Elivo account.', 'rectangle.portrait.and.arrow.right', 'logout'],
@@ -161,7 +162,7 @@ export default function Account() {
           <Dialog title={panel} close={close}>
             {panel === 'Choose Avatar' && (
               <>
-                <ThemedText>Choose a local picture for your demo profile.</ThemedText>
+                <ThemedText>Choose a local picture for your profile.</ThemedText>
                 <View
                   style={{
                     flexDirection: 'row',
@@ -195,7 +196,7 @@ export default function Account() {
               </>
             )}
             {panel === 'Personal Info' && <Profile close={close} />}
-            {panel === 'Change Password' && <Password />}
+            {panel === 'Change Password' && <PasswordForm />}
             {panel === 'Connected Accounts' && (
               <>
                 <ThemedText>
@@ -242,7 +243,7 @@ function Profile({ close }: { close: () => void }) {
   return (
     <>
       <ThemedText type="small">
-        Use sample details. Editing your profile does not change demo login credentials.
+        Changes stay on this device. Your login email stays the same.
       </ThemedText>
       <FormInput
         label="Full name"
@@ -262,51 +263,6 @@ function Profile({ close }: { close: () => void }) {
         error={attempt ? issue : undefined}
       />
       <Button label="Save Changes" onPress={submit} />
-    </>
-  );
-}
-function Password() {
-  const [values, setValues] = useState(['', '', '']);
-  const [status, setStatus] = useState('');
-  const [current, next, confirm] = values;
-  function submit() {
-    if (current !== '123') return setStatus('Enter the current demo password (123).');
-    if (next.trim().length < 8) return setStatus('Use at least 8 characters.');
-    if (next !== confirm) return setStatus('Passwords do not match.');
-    setValues(['', '', '']);
-    setStatus('done');
-  }
-  if (status === 'done')
-    return (
-      <ThemedText>
-        Simulation complete. No password was saved. Demo sign-in is unchanged.
-      </ThemedText>
-    );
-  return (
-    <>
-      <ThemedText type="small">
-        Use sample passwords only. Enter 123, then a new value with at least 8 characters.
-      </ThemedText>
-      {['Current password', 'New password', 'Confirm password'].map((label, index) => (
-        <FormInput
-          key={label}
-          secureTextEntry
-          autoComplete="off"
-          label={label}
-          icon={require('@/assets/images/icons/lock.png')}
-          value={values[index]}
-          onChangeText={(value) => {
-            setStatus('');
-            setValues(values.map((old, i) => (index === i ? value : old)));
-          }}
-        />
-      ))}
-      {!!status && (
-        <ThemedText themeColor="error" accessibilityRole="alert">
-          {status}
-        </ThemedText>
-      )}
-      <Button label="Simulate Change" onPress={submit} />
     </>
   );
 }

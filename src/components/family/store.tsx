@@ -1,3 +1,4 @@
+import { useSession } from '@/auth/session';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 
@@ -11,7 +12,6 @@ import {
   type FamilyMember,
 } from './data';
 
-const storageKey = 'elivo.family-profiles.v1';
 type PersistedFamily = { members: FamilyMember[]; dates: FamilyDate[] };
 type NewMember = Omit<FamilyMember, 'id'>;
 type FamilyStore = {
@@ -32,6 +32,8 @@ type FamilyStore = {
 const FamilyContext = createContext<FamilyStore | null>(null);
 
 export function FamilyProvider({ children }: PropsWithChildren) {
+  const { session } = useSession();
+  const storageKey = `elivo.family-profiles.v1.${session?.user.id ?? 'guest'}`;
   const [members, setMembers] = useState<FamilyMember[]>(initialMembers);
   const [dates, setDates] = useState<FamilyDate[]>(initialDates);
   const [ready, setReady] = useState(false);
@@ -64,7 +66,7 @@ export function FamilyProvider({ children }: PropsWithChildren) {
         if (active) setReady(true);
       });
     return () => { active = false; };
-  }, []);
+  }, [storageKey]);
 
   function persist(next: PersistedFamily) {
     familyRef.current = next;
