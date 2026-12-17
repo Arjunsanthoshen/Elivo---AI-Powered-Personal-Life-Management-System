@@ -28,6 +28,7 @@ const defaults = {
     Journal: true,
     Finance: true,
     Health: true,
+    'Lifestyle Guidance': true,
     'Food & Calories': false,
     Family: true,
     Resume: true,

@@ -20,6 +20,11 @@ export const modules = [
     description: 'Log health data and medical records.',
   },
   {
+    label: 'Lifestyle Guidance',
+    icon: 'heart',
+    description: 'Track daily habits and improve your lifestyle.',
+  },
+  {
     label: 'Food & Calories',
     icon: 'food',
     description: 'Analyze meals and track daily calories.',
