@@ -28,6 +28,7 @@ const defaults = {
     Finance: true,
     Health: true,
     'Food & Calories': false,
+    Lifestyle: true,
     Family: true,
     Resume: true,
     Autofill: false,

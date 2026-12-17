@@ -20,6 +20,9 @@ export default function AppGroupLayout() {
       </Stack.Protected>
       <Stack.Screen name="health" />
       <Stack.Screen name="journal" />
+      <Stack.Protected guard={prefs.enabled.Lifestyle}>
+        <Stack.Screen name="lifestyle" />
+      </Stack.Protected>
       <Stack.Screen name="reminders" />
       <Stack.Screen name="family" />
       <Stack.Screen name="goals" />

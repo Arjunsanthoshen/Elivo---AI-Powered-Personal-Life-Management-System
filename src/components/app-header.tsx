@@ -57,7 +57,9 @@ export function AppHeader({ back }: { back?: boolean }) {
                           ? '/health'
                           : pathname.startsWith('/journal/')
                           ? '/journal'
-                          : '/dashboard',
+                          : pathname.startsWith('/lifestyle/')
+                            ? '/lifestyle'
+                            : '/dashboard',
                   )
             }>
             <Image

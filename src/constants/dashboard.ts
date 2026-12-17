@@ -25,6 +25,11 @@ export const modules = [
     description: 'Analyze meals and track daily calories.',
   },
   {
+    label: 'Lifestyle',
+    icon: 'lifestyle',
+    description: 'Track daily habits and get guidance.',
+  },
+  {
     label: 'Family',
     icon: require('@/assets/images/dashboard/family.png'),
     description: 'Manage family information and tasks.',

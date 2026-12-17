@@ -70,6 +70,7 @@ export default function DashboardScreen() {
     else if (name === 'Food & Calories') router.push('/food');
     else if (name === 'Autofill') router.push('/autofill');
     else if (name === 'Journal') router.push('/journal');
+    else if (name === 'Lifestyle') router.push('/lifestyle');
     else if (name === 'Reminders') router.push('/reminders');
     else if (name === 'Family') router.push('/family');
     else if (name === 'Goals') router.push('/goals');
