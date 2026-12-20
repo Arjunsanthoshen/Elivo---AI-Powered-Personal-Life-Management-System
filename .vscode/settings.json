@@ -3,5 +3,7 @@
     "source.fixAll": "explicit",
     "source.organizeImports": "explicit",
     "source.sortMembers": "explicit"
-  }
+  },
+  "python.analysis.extraPaths": ["./backend"],
+  "python.defaultInterpreterPath": "C:\\Users\\CG\\AppData\\Local\\Programs\\Python\\Python313\\python.exe"
 }
