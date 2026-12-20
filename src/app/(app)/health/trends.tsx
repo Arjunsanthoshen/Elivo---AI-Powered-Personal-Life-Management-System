@@ -1,11 +1,25 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app-header';
+import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
-import { buildNumericTrendSeries } from '@/components/health/data';
+import {
+  buildNumericTrendSeries,
+  NON_DIAGNOSTIC_DISCLAIMER,
+  type NumericMetricOption,
+} from '@/components/health/data';
 import { HealthIllustration } from '@/components/health/illustrations';
 import { useHealthRecords } from '@/components/health/store';
 import { TrendChartCard } from '@/components/health/trend-chart';
@@ -17,45 +31,73 @@ import { useTheme } from '@/hooks/use-theme';
 export default function HealthTrendsScreen() {
   const theme = useTheme();
   const card = useCardStyle();
-  const { metric: paramMetric } = useLocalSearchParams<{ metric?: string }>();
-  const { profiles, activeProfileId, activeProfile, setActiveProfileId, measurements } =
-    useHealthRecords();
+  const { metric: paramMetric, unit: paramUnit } = useLocalSearchParams<{
+    metric?: string;
+    unit?: string;
+  }>();
+
+  const {
+    profiles,
+    activeProfileId,
+    activeProfile,
+    setActiveProfileId,
+    measurements,
+    loading,
+    error,
+    refresh,
+  } = useHealthRecords();
 
   const [profilePickerOpen, setProfilePickerOpen] = useState(false);
   const [metricPickerOpen, setMetricPickerOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
 
-  const profileMeasurements = useMemo(
-    () => measurements.filter((m) => m.family_profile_id === activeProfileId),
-    [measurements, activeProfileId],
-  );
-
-  // Exclude non-numeric (text_value-only) measurements so the chart never breaks.
-  const numericMetricNames = useMemo(() => {
-    const seen = new Set<string>();
-    for (const item of profileMeasurements) {
-      if (item.numeric_value !== null) {
-        seen.add(item.metric_name);
+  // Group distinct { measurement_name, unit } pairs where numeric_value IS NOT NULL.
+  const metricOptions = useMemo<NumericMetricOption[]>(() => {
+    const map = new Map<string, NumericMetricOption>();
+    for (const item of measurements) {
+      if (item.numeric_value === null || item.measured_on === null) continue;
+      const unit = item.unit ?? '';
+      const key = `${item.measurement_name}::${unit}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, {
+          measurement_name: item.measurement_name,
+          unit,
+          key,
+          count: 1,
+        });
       }
     }
-    return Array.from(seen);
-  }, [profileMeasurements]);
+    return Array.from(map.values()).sort((a, b) =>
+      a.measurement_name.localeCompare(b.measurement_name),
+    );
+  }, [measurements]);
 
-  const initialMetric =
-    typeof paramMetric === 'string' && numericMetricNames.includes(paramMetric)
-      ? paramMetric
-      : numericMetricNames.includes('Total Cholesterol')
-        ? 'Total Cholesterol'
-        : (numericMetricNames[0] ?? '');
+  const initialKey =
+    typeof paramMetric === 'string'
+      ? (metricOptions.find(
+          (o) =>
+            o.measurement_name === paramMetric &&
+            (typeof paramUnit !== 'string' || o.unit === paramUnit),
+        )?.key ?? metricOptions[0]?.key ?? '')
+      : (metricOptions[0]?.key ?? '');
 
-  const [selectedMetric, setSelectedMetric] = useState(initialMetric);
-  const activeMetric = numericMetricNames.includes(selectedMetric)
-    ? selectedMetric
-    : (numericMetricNames[0] ?? '');
+  const [selectedKey, setSelectedKey] = useState(initialKey);
+  const activeOption =
+    metricOptions.find((o) => o.key === selectedKey) ?? metricOptions[0] ?? null;
 
   const trend = useMemo(
-    () => (activeMetric ? buildNumericTrendSeries(profileMeasurements, activeMetric) : null),
-    [profileMeasurements, activeMetric],
+    () =>
+      activeOption
+        ? buildNumericTrendSeries(
+            measurements,
+            activeOption.measurement_name,
+            activeOption.unit,
+          )
+        : null,
+    [measurements, activeOption],
   );
 
   const first = trend?.series[0];
@@ -77,7 +119,7 @@ export default function HealthTrendsScreen() {
             <View style={styles.showingWrap}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Showing ${activeProfile.name}. Tap to switch profile.`}
+                accessibilityLabel={`Showing ${activeProfile.full_name}. Tap to switch profile.`}
                 onPress={() => setProfilePickerOpen(true)}
                 style={({ pressed }) => [
                   styles.showingChip,
@@ -85,7 +127,7 @@ export default function HealthTrendsScreen() {
                   pressed && styles.pressed,
                 ]}>
                 <Text style={[styles.showingText, { color: theme.accent }]}>
-                  Showing: {activeProfile.name}
+                  Showing: {activeProfile.full_name}
                 </Text>
                 <Glyph
                   ios="chevron.down"
@@ -106,17 +148,34 @@ export default function HealthTrendsScreen() {
               </ThemedText>
             </View>
 
-            {numericMetricNames.length > 0 ? (
+            {loading ? (
+              <View style={[card, styles.stateCard]}>
+                <ActivityIndicator color={theme.accent} />
+                <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                  Loading lab trends...
+                </ThemedText>
+              </View>
+            ) : error ? (
+              <View style={[card, styles.stateCard]}>
+                <ThemedText themeColor="error" style={Typography.body}>
+                  {error}
+                </ThemedText>
+                <Button label="Retry" variant="outline" onPress={() => void refresh()} />
+              </View>
+            ) : activeOption && trend ? (
               <>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Selected metric: ${activeMetric}`}
+                  accessibilityLabel={`Selected metric: ${activeOption.measurement_name}`}
                   onPress={() => setMetricPickerOpen(true)}
                   style={({ pressed }) => [card, styles.selector, pressed && styles.pressed]}>
                   <View style={[styles.selectorIcon, { backgroundColor: theme.tile }]}>
                     <Glyph ios="flask.fill" icon="science" size={18} color={theme.accent} />
                   </View>
-                  <ThemedText style={styles.selectorText}>{activeMetric}</ThemedText>
+                  <ThemedText style={styles.selectorText}>
+                    {activeOption.measurement_name}
+                    {activeOption.unit ? ` (${activeOption.unit})` : ''}
+                  </ThemedText>
                   <Glyph
                     ios="chevron.down"
                     icon="keyboard_arrow_down"
@@ -125,12 +184,12 @@ export default function HealthTrendsScreen() {
                   />
                 </Pressable>
 
-                {trend && <TrendChartCard trend={trend} />}
+                <TrendChartCard trend={trend} />
               </>
             ) : (
-              <View style={[card, styles.emptyCard]}>
+              <View style={[card, styles.stateCard]}>
                 <ThemedText themeColor="textSecondary" style={Typography.body}>
-                  No numeric lab measurements available to chart for {activeProfile.name}.
+                  No numeric lab measurements found for {activeProfile.full_name}.
                 </ThemedText>
               </View>
             )}
@@ -147,7 +206,7 @@ export default function HealthTrendsScreen() {
                 color={theme.warning}
               />
               <ThemedText themeColor="textSecondary" style={styles.disclaimerText}>
-                For tracking and informational use only — not a medical diagnosis.
+                {NON_DIAGNOSTIC_DISCLAIMER}
               </ThemedText>
             </View>
           </View>
@@ -197,7 +256,7 @@ export default function HealthTrendsScreen() {
                   <View style={styles.optionLeft}>
                     <ThemedText style={styles.optionName}>{profile.label}</ThemedText>
                     <ThemedText themeColor="textSecondary" style={Typography.compact}>
-                      {profile.name}
+                      {profile.full_name}
                     </ThemedText>
                   </View>
                   <Glyph
@@ -223,19 +282,25 @@ export default function HealthTrendsScreen() {
           onPress={() => setMetricPickerOpen(false)}>
           <View style={[styles.sheet, { backgroundColor: theme.card }]}>
             <ThemedText style={Typography.heading}>Select Numeric Metric</ThemedText>
-            {numericMetricNames.map((metricName) => {
-              const active = metricName === activeMetric;
+            {metricOptions.map((option) => {
+              const active = option.key === activeOption?.key;
               return (
                 <Pressable
-                  key={metricName}
+                  key={option.key}
                   accessibilityRole="radio"
                   accessibilityState={{ checked: active }}
                   onPress={() => {
-                    setSelectedMetric(metricName);
+                    setSelectedKey(option.key);
                     setMetricPickerOpen(false);
                   }}
                   style={[styles.optionRow, { borderColor: theme.divider }]}>
-                  <ThemedText style={styles.optionName}>{metricName}</ThemedText>
+                  <View style={styles.optionLeft}>
+                    <ThemedText style={styles.optionName}>{option.measurement_name}</ThemedText>
+                    <ThemedText themeColor="textSecondary" style={Typography.compact}>
+                      {option.unit || 'No unit'} • {option.count} reading
+                      {option.count === 1 ? '' : 's'}
+                    </ThemedText>
+                  </View>
                   <Glyph
                     ios={active ? 'checkmark.circle.fill' : 'circle'}
                     icon={active ? 'radio_button_checked' : 'radio_button_unchecked'}
@@ -256,20 +321,22 @@ export default function HealthTrendsScreen() {
           close={() => setExportOpen(false)}>
           <View style={[styles.summaryBox, { backgroundColor: theme.summary, borderColor: theme.divider }]}>
             <ThemedText style={styles.optionName}>
-              {activeProfile.name} • {trend.metric_name}
+              {activeProfile.full_name} • {trend.metric_name}
             </ThemedText>
             <ThemedText style={Typography.caption}>
               Latest ({latest?.date}): {latest?.value} {trend.unit}
             </ThemedText>
             <ThemedText style={Typography.caption}>
-              Reference Range: {trend.referenceRange}
+              Readings recorded: {trend.series.length}
             </ThemedText>
-            <ThemedText style={Typography.caption}>
-              Change since {first?.date}: {delta > 0 ? `+${delta}` : delta} {trend.unit}
-            </ThemedText>
+            {trend.series.length > 1 && (
+              <ThemedText style={Typography.caption}>
+                Change since {first?.date}: {delta > 0 ? `+${delta}` : delta} {trend.unit}
+              </ThemedText>
+            )}
           </View>
           <ThemedText themeColor="textSecondary" style={Typography.caption}>
-            For tracking and informational use only — share these recorded values with your physician.
+            {NON_DIAGNOSTIC_DISCLAIMER}
           </ThemedText>
         </Dialog>
       )}
@@ -341,9 +408,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
   },
-  emptyCard: {
+  stateCard: {
     padding: Spacing.four,
     alignItems: 'center',
+    gap: Spacing.two,
   },
   disclaimerBox: {
     borderRadius: 14,

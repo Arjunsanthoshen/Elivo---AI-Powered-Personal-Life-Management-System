@@ -5,40 +5,52 @@ export type SymbolIcon = {
   android: AndroidSymbol;
 };
 
-export type ReviewStatus = 'verified' | 'pending_review';
+export type ReviewStatus = 'pending' | 'verified' | 'dismissed';
+export type ProcessingStatus = 'uploaded' | 'processing' | 'completed' | 'failed';
+export type OverallReportStatus = 'pending' | 'verified' | 'processing' | 'failed';
+
+export const NON_DIAGNOSTIC_DISCLAIMER =
+  'For tracking and informational use only — not a medical diagnosis.';
 
 export type FamilyProfile = {
-  id: string;
+  id: string; // 'self' represents family_profile_id = null
   label: string;
-  name: string;
+  full_name: string;
   relationship: string;
+};
+
+export const SELF_PROFILE: FamilyProfile = {
+  id: 'self',
+  label: 'Self (Me)',
+  full_name: 'Self',
+  relationship: 'Self',
 };
 
 export type HealthDocument = {
   id: string;
-  family_profile_id: string;
+  owner_user_id: string;
+  family_profile_id: string | null;
   title: string;
-  record_date: string;
-  file_name: string;
-  file_source: string;
-  file_size: string;
-  review_status: ReviewStatus;
-  icon: SymbolIcon;
-  summary_notes: string[];
+  document_type: string;
+  storage_path: string;
+  mime_type: string;
+  file_size_bytes: number;
+  processing_status: ProcessingStatus;
+  uploaded_at: string;
+  updated_at: string | null;
 };
 
 export type HealthMeasurement = {
   id: string;
-  document_id: string;
-  family_profile_id: string;
-  metric_name: string;
-  recorded_at: string;
+  owner_user_id: string;
+  source_document_id: string;
+  measurement_name: string;
   numeric_value: number | null;
-  unit: string | null;
   text_value: string | null;
+  unit: string | null;
+  measured_on: string | null;
   review_status: ReviewStatus;
-  reference_range?: string;
-  icon: SymbolIcon;
+  created_at: string | null;
 };
 
 export type TrendPoint = {
@@ -52,299 +64,91 @@ export type NumericTrendSeries = {
   yMin: number;
   yMax: number;
   yStep: number;
-  referenceRange: string;
   series: TrendPoint[];
 };
 
-// Clearly separated sample data used when Supabase tables are empty or unavailable.
-export const sampleFamilyProfiles: FamilyProfile[] = [
-  { id: 'self', label: 'Self (Me)', name: 'Sam Thomas', relationship: 'Self' },
-  { id: 'amma', label: 'Amma (Mother)', name: 'Mary Thomas', relationship: 'Mother' },
-  { id: 'achan', label: 'Achan (Father)', name: 'Thomas George', relationship: 'Father' },
-];
+export type NumericMetricOption = {
+  measurement_name: string;
+  unit: string;
+  key: string;
+  count: number;
+};
 
-export const sampleHealthDocuments: HealthDocument[] = [
-  {
-    id: 'blood-test-self',
-    family_profile_id: 'self',
-    title: 'Blood Test',
-    record_date: '12 Mar 2025',
-    file_name: 'Blood_Test_Report.pdf',
-    file_source: 'Uploaded Report',
-    file_size: '1.2 MB',
-    review_status: 'verified',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-    summary_notes: [
-      'Complete Blood Count & Lipid Profile',
-      'Fasting sample collected at 8:15 AM',
-      'All extracted markers verified by user',
-    ],
-  },
-  {
-    id: 'eye-exam-self',
-    family_profile_id: 'self',
-    title: 'Eye Exam',
-    record_date: '05 Feb 2025',
-    file_name: 'Eye_Exam_Report.pdf',
-    file_source: 'Uploaded Report',
-    file_size: '840 KB',
-    review_status: 'pending_review',
-    icon: { ios: 'eye.fill', android: 'visibility' },
-    summary_notes: [
-      'Comprehensive Optometry & Tonometry Check',
-      'Visual acuity and retinal notes extracted',
-      'Pending user verification',
-    ],
-  },
-  {
-    id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    title: 'Lipid Panel',
-    record_date: '12 Feb 2025',
-    file_name: 'Lipid_Panel_Feb2025.pdf',
-    file_source: 'Uploaded Report',
-    file_size: '960 KB',
-    review_status: 'verified',
-    icon: { ios: 'waveform.path.ecg', android: 'monitor_heart' },
-    summary_notes: [
-      'Routine lipid follow-up panel',
-      'Total Cholesterol trending downward since Jan 2025',
-    ],
-  },
-  {
-    id: 'blood-test-amma',
-    family_profile_id: 'amma',
-    title: 'Blood Test',
-    record_date: '02 Mar 2025',
-    file_name: 'Amma_Blood_Test_Mar2025.pdf',
-    file_source: 'Uploaded Report',
-    file_size: '1.1 MB',
-    review_status: 'pending_review',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-    summary_notes: [
-      'Fasting blood glucose & CBC panel',
-      'Awaiting review of extracted lab values',
-    ],
-  },
-  {
-    id: 'lipid-panel-achan',
-    family_profile_id: 'achan',
-    title: 'Lipid Panel',
-    record_date: '18 Feb 2025',
-    file_name: 'Achan_Lipid_Panel.pdf',
-    file_source: 'Uploaded Report',
-    file_size: '1.0 MB',
-    review_status: 'verified',
-    icon: { ios: 'waveform.path.ecg', android: 'monitor_heart' },
-    summary_notes: [
-      'Annual cardiac & lipid screening',
-      'Reviewed and confirmed',
-    ],
-  },
-];
+export function formatRecordDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
+  return parsed.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
 
-export const sampleHealthMeasurements: HealthMeasurement[] = [
-  // Self — Blood Test (12 Mar 2025)
-  {
-    id: 'm-hb-mar',
-    document_id: 'blood-test-self',
-    family_profile_id: 'self',
-    metric_name: 'Hemoglobin',
-    recorded_at: '12 Mar 2025',
-    numeric_value: 14.2,
-    unit: 'g/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '13.5 – 17.5 g/dL',
-    icon: { ios: 'flask.fill', android: 'science' },
-  },
-  {
-    id: 'm-chol-mar',
-    document_id: 'blood-test-self',
-    family_profile_id: 'self',
-    metric_name: 'Total Cholesterol',
-    recorded_at: '12 Mar 2025',
-    numeric_value: 182,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 200 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-  {
-    id: 'm-trig-mar',
-    document_id: 'blood-test-self',
-    family_profile_id: 'self',
-    metric_name: 'Triglycerides',
-    recorded_at: '12 Mar 2025',
-    numeric_value: 128,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'pending_review',
-    reference_range: '< 150 mg/dL',
-    icon: { ios: 'circle.hexagongrid.fill', android: 'grain' },
-  },
-  // Self — Historical points for trends
-  {
-    id: 'm-chol-feb',
-    document_id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    metric_name: 'Total Cholesterol',
-    recorded_at: '12 Feb 2025',
-    numeric_value: 190,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 200 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-  {
-    id: 'm-chol-jan',
-    document_id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    metric_name: 'Total Cholesterol',
-    recorded_at: '10 Jan 2025',
-    numeric_value: 198,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 200 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-  {
-    id: 'm-hb-feb',
-    document_id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    metric_name: 'Hemoglobin',
-    recorded_at: '12 Feb 2025',
-    numeric_value: 13.9,
-    unit: 'g/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '13.5 – 17.5 g/dL',
-    icon: { ios: 'flask.fill', android: 'science' },
-  },
-  {
-    id: 'm-hb-jan',
-    document_id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    metric_name: 'Hemoglobin',
-    recorded_at: '10 Jan 2025',
-    numeric_value: 13.6,
-    unit: 'g/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '13.5 – 17.5 g/dL',
-    icon: { ios: 'flask.fill', android: 'science' },
-  },
-  {
-    id: 'm-trig-feb',
-    document_id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    metric_name: 'Triglycerides',
-    recorded_at: '12 Feb 2025',
-    numeric_value: 136,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 150 mg/dL',
-    icon: { ios: 'circle.hexagongrid.fill', android: 'grain' },
-  },
-  {
-    id: 'm-trig-jan',
-    document_id: 'lipid-panel-self',
-    family_profile_id: 'self',
-    metric_name: 'Triglycerides',
-    recorded_at: '10 Jan 2025',
-    numeric_value: 148,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 150 mg/dL',
-    icon: { ios: 'circle.hexagongrid.fill', android: 'grain' },
-  },
-  // Self — Eye Exam (includes text_value-only measurement)
-  {
-    id: 'm-eye-va',
-    document_id: 'eye-exam-self',
-    family_profile_id: 'self',
-    metric_name: 'Visual Acuity',
-    recorded_at: '05 Feb 2025',
-    numeric_value: null,
-    unit: null,
-    text_value: '20/20 (Corrected)',
-    review_status: 'pending_review',
-    reference_range: '20/20',
-    icon: { ios: 'eye.fill', android: 'visibility' },
-  },
-  {
-    id: 'm-eye-iop',
-    document_id: 'eye-exam-self',
-    family_profile_id: 'self',
-    metric_name: 'Intraocular Pressure',
-    recorded_at: '05 Feb 2025',
-    numeric_value: 14,
-    unit: 'mmHg',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '10 – 21 mmHg',
-    icon: { ios: 'gauge.with.dots.needle.33percent', android: 'speed' },
-  },
-  // Amma
-  {
-    id: 'm-amma-glu',
-    document_id: 'blood-test-amma',
-    family_profile_id: 'amma',
-    metric_name: 'Fasting Glucose',
-    recorded_at: '02 Mar 2025',
-    numeric_value: 104,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'pending_review',
-    reference_range: '70 – 99 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-  {
-    id: 'm-amma-glu-prev',
-    document_id: 'blood-test-amma',
-    family_profile_id: 'amma',
-    metric_name: 'Fasting Glucose',
-    recorded_at: '10 Jan 2025',
-    numeric_value: 110,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '70 – 99 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-  // Achan
-  {
-    id: 'm-achan-chol',
-    document_id: 'lipid-panel-achan',
-    family_profile_id: 'achan',
-    metric_name: 'Total Cholesterol',
-    recorded_at: '18 Feb 2025',
-    numeric_value: 194,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 200 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-  {
-    id: 'm-achan-chol-prev',
-    document_id: 'lipid-panel-achan',
-    family_profile_id: 'achan',
-    metric_name: 'Total Cholesterol',
-    recorded_at: '12 Dec 2024',
-    numeric_value: 205,
-    unit: 'mg/dL',
-    text_value: null,
-    review_status: 'verified',
-    reference_range: '< 200 mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-  },
-];
+export function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function filenameFromPath(storagePath: string, fallbackTitle: string): string {
+  const part = storagePath.split('/').pop() ?? '';
+  // Strip leading "<uuid>-" prefix if present
+  const cleaned = part.replace(/^[0-9a-fA-F-]{36}-/, '');
+  return cleaned || `${fallbackTitle.replace(/\s+/g, '_')}.pdf`;
+}
+
+export function computeOverallStatus(
+  processingStatus: ProcessingStatus,
+  measurements: HealthMeasurement[],
+): { status: OverallReportStatus; pendingCount: number } {
+  const pendingCount = measurements.filter((m) => m.review_status === 'pending').length;
+  if (processingStatus === 'uploaded' || processingStatus === 'processing') {
+    return { status: 'processing', pendingCount };
+  }
+  if (processingStatus === 'failed') {
+    return { status: 'failed', pendingCount };
+  }
+  if (pendingCount > 0) {
+    return { status: 'pending', pendingCount };
+  }
+  return { status: 'verified', pendingCount: 0 };
+}
+
+export function primaryDocumentDate(
+  doc: HealthDocument,
+  measurements: HealthMeasurement[],
+): string {
+  const dates = measurements
+    .map((m) => m.measured_on)
+    .filter((d): d is string => Boolean(d))
+    .sort();
+  if (dates.length > 0) return dates[0];
+  return doc.uploaded_at;
+}
+
+export function documentIcon(documentType: string): SymbolIcon {
+  const t = documentType.toLowerCase();
+  if (t.includes('eye')) return { ios: 'eye.fill', android: 'visibility' };
+  if (t.includes('lipid') || t.includes('cardio') || t.includes('ecg')) {
+    return { ios: 'waveform.path.ecg', android: 'monitor_heart' };
+  }
+  return { ios: 'drop.fill', android: 'water_drop' };
+}
+
+export function measurementIcon(metricName: string): SymbolIcon {
+  const m = metricName.toLowerCase();
+  if (m.includes('cholesterol') || m.includes('glucose') || m.includes('sugar')) {
+    return { ios: 'drop.fill', android: 'water_drop' };
+  }
+  if (m.includes('eye') || m.includes('visual') || m.includes('acuity')) {
+    return { ios: 'eye.fill', android: 'visibility' };
+  }
+  if (m.includes('triglyceride')) {
+    return { ios: 'circle.hexagongrid.fill', android: 'grain' };
+  }
+  return { ios: 'flask.fill', android: 'science' };
+}
 
 export function formatMeasurementDisplay(item: HealthMeasurement): string {
   if (item.numeric_value !== null) {
@@ -356,31 +160,26 @@ export function formatMeasurementDisplay(item: HealthMeasurement): string {
 export function buildNumericTrendSeries(
   measurements: HealthMeasurement[],
   metricName: string,
+  unit: string,
 ): NumericTrendSeries | null {
   const numericPoints = measurements
-    .filter((m) => m.metric_name === metricName && m.numeric_value !== null)
-    .sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime());
+    .filter(
+      (m) =>
+        m.measurement_name === metricName &&
+        (m.unit ?? '') === unit &&
+        m.numeric_value !== null &&
+        m.measured_on !== null,
+    )
+    .sort(
+      (a, b) =>
+        new Date(a.measured_on as string).getTime() - new Date(b.measured_on as string).getTime(),
+    );
 
   if (numericPoints.length === 0) return null;
 
   const values = numericPoints.map((p) => p.numeric_value as number);
   const rawMin = Math.min(...values);
   const rawMax = Math.max(...values);
-
-  if (metricName === 'Total Cholesterol' && rawMin >= 140 && rawMax <= 220) {
-    return {
-      metric_name: metricName,
-      unit: numericPoints[0].unit ?? 'mg/dL',
-      yMin: 140,
-      yMax: 220,
-      yStep: 20,
-      referenceRange: numericPoints[0].reference_range ?? '< 200 mg/dL',
-      series: numericPoints.map((p) => ({
-        date: p.recorded_at,
-        value: p.numeric_value as number,
-      })),
-    };
-  }
 
   const padding = Math.max((rawMax - rawMin) * 0.35, 2);
   const yMin = Math.floor(rawMin - padding);
@@ -389,13 +188,12 @@ export function buildNumericTrendSeries(
 
   return {
     metric_name: metricName,
-    unit: numericPoints[0].unit ?? '',
+    unit,
     yMin,
     yMax,
     yStep,
-    referenceRange: numericPoints[0].reference_range ?? 'Standard reference',
     series: numericPoints.map((p) => ({
-      date: p.recorded_at,
+      date: formatRecordDate(p.measured_on),
       value: p.numeric_value as number,
     })),
   };

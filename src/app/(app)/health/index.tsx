@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Keyboard,
   Platform,
   Pressable,
@@ -15,7 +16,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppHeader } from '@/components/app-header';
 import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
-import { type HealthDocument } from '@/components/health/data';
+import {
+  computeOverallStatus,
+  documentIcon,
+  formatRecordDate,
+  primaryDocumentDate,
+  type HealthDocument,
+} from '@/components/health/data';
 import { HealthIllustration } from '@/components/health/illustrations';
 import { useHealthRecords } from '@/components/health/store';
 import { Icon } from '@/components/module-screen';
@@ -23,6 +30,13 @@ import { ThemedText } from '@/components/themed-text';
 import { Controls, MaxContentWidth, Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
+
+const STATUS_LABELS = {
+  verified: 'Status: Verified',
+  pending: 'Status: Pending Review',
+  processing: 'Status: Processing',
+  failed: 'Status: Failed',
+} as const;
 
 export default function HealthRecordsScreen() {
   const theme = useTheme();
@@ -34,6 +48,9 @@ export default function HealthRecordsScreen() {
     setActiveProfileId,
     documents,
     measurements,
+    loading,
+    error,
+    refresh,
     addProfile,
   } = useHealthRecords();
 
@@ -41,30 +58,51 @@ export default function HealthRecordsScreen() {
   const [addOpen, setAddOpen] = useState(false);
   const [memberName, setMemberName] = useState('');
   const [memberRelation, setMemberRelation] = useState('Family');
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const query = search.trim().toLowerCase();
-  const profileDocs = documents.filter((doc) => doc.family_profile_id === activeProfileId);
-  const filteredDocs = profileDocs.filter((doc) => {
-    if (!query) return true;
-    const metricNames = measurements
-      .filter((m) => m.document_id === doc.id)
-      .map((m) => m.metric_name);
-    return [doc.title, doc.record_date, doc.file_name, ...metricNames].some((value) =>
-      value.toLowerCase().includes(query),
-    );
-  });
+
+  const enrichedDocs = useMemo(() => {
+    const filtered = documents.filter((doc) => {
+      if (!query) return true;
+      const metricNames = measurements
+        .filter((m) => m.source_document_id === doc.id)
+        .map((m) => m.measurement_name);
+      return [doc.title, doc.document_type, ...metricNames].some((value) =>
+        value.toLowerCase().includes(query),
+      );
+    });
+
+    return filtered
+      .map((doc) => {
+        const linked = measurements.filter((m) => m.source_document_id === doc.id);
+        const rawDate = primaryDocumentDate(doc, linked);
+        const { status } = computeOverallStatus(doc.processing_status, linked);
+        return { doc, rawDate, status };
+      })
+      .sort((a, b) => new Date(b.rawDate).getTime() - new Date(a.rawDate).getTime());
+  }, [documents, measurements, query]);
 
   function openDocument(doc: HealthDocument) {
     Keyboard.dismiss();
     router.push({ pathname: '/health/details', params: { id: doc.id } });
   }
 
-  function handleAddMember() {
-    if (!memberName.trim()) return;
-    addProfile(memberName, memberRelation.trim() || 'Family');
-    setMemberName('');
-    setMemberRelation('Family');
-    setAddOpen(false);
+  async function handleAddMember() {
+    if (!memberName.trim() || adding) return;
+    setAdding(true);
+    setAddError(null);
+    try {
+      await addProfile(memberName, memberRelation.trim() || 'Family');
+      setMemberName('');
+      setMemberRelation('Family');
+      setAddOpen(false);
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : 'Unable to add profile.');
+    } finally {
+      setAdding(false);
+    }
   }
 
   const primaryGradient =
@@ -119,7 +157,10 @@ export default function HealthRecordsScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Add family profile"
-                onPress={() => setAddOpen(true)}
+                onPress={() => {
+                  setAddError(null);
+                  setAddOpen(true);
+                }}
                 style={({ pressed }) => [
                   styles.chip,
                   { backgroundColor: theme.card, borderColor: theme.accent },
@@ -161,68 +202,86 @@ export default function HealthRecordsScreen() {
               />
             </View>
 
-            <View style={styles.list}>
-              {filteredDocs.map((doc) => {
-                const verified = doc.review_status === 'verified';
-                const statusColor = verified ? theme.success : theme.warning;
-                const statusBg = verified ? theme.success + '18' : theme.warning + '18';
+            {loading ? (
+              <View style={[card, styles.stateCard]}>
+                <ActivityIndicator color={theme.accent} />
+                <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                  Loading health records...
+                </ThemedText>
+              </View>
+            ) : error ? (
+              <View style={[card, styles.stateCard]}>
+                <ThemedText themeColor="error" style={Typography.body}>
+                  {error}
+                </ThemedText>
+                <Button label="Retry" variant="outline" onPress={() => void refresh()} />
+              </View>
+            ) : (
+              <View style={styles.list}>
+                {enrichedDocs.map(({ doc, rawDate, status }) => {
+                  const icon = documentIcon(doc.document_type);
+                  const statusColor =
+                    status === 'verified'
+                      ? theme.success
+                      : status === 'failed'
+                        ? theme.error
+                        : status === 'processing'
+                          ? theme.info
+                          : theme.warning;
+                  const statusBg = statusColor + '18';
 
-                return (
-                  <Pressable
-                    key={doc.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${doc.title}, Record Date ${doc.record_date}`}
-                    onPress={() => openDocument(doc)}
-                    style={({ pressed }) => [card, styles.recordCard, pressed && styles.pressed]}>
-                    <View style={[styles.iconBadge, { backgroundColor: theme.tile }]}>
+                  return (
+                    <Pressable
+                      key={doc.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${doc.title}, Record Date ${formatRecordDate(rawDate)}`}
+                      onPress={() => openDocument(doc)}
+                      style={({ pressed }) => [card, styles.recordCard, pressed && styles.pressed]}>
+                      <View style={[styles.iconBadge, { backgroundColor: theme.tile }]}>
+                        <Glyph ios={icon.ios} icon={icon.android} size={22} color={theme.accent} />
+                      </View>
+
+                      <View style={styles.cardBody}>
+                        <ThemedText style={Typography.heading}>{doc.title}</ThemedText>
+                        <View style={styles.dateRow}>
+                          <Icon name="calendar" size={13} color="textSecondary" />
+                          <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                            Record Date: {formatRecordDate(rawDate)}
+                          </ThemedText>
+                        </View>
+                        <View style={styles.pillRow}>
+                          <View style={[styles.pill, { backgroundColor: theme.tile }]}>
+                            <Text style={[styles.pillText, { color: theme.accent }]}>
+                              Patient: {activeProfile.full_name}
+                            </Text>
+                          </View>
+                          <View style={[styles.pill, { backgroundColor: statusBg }]}>
+                            <Text style={[styles.pillText, { color: statusColor }]}>
+                              {STATUS_LABELS[status]}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+
                       <Glyph
-                        ios={doc.icon.ios}
-                        icon={doc.icon.android}
-                        size={22}
-                        color={theme.accent}
+                        ios="chevron.right"
+                        icon="chevron_right"
+                        size={18}
+                        color={theme.textSecondary}
                       />
-                    </View>
+                    </Pressable>
+                  );
+                })}
 
-                    <View style={styles.cardBody}>
-                      <ThemedText style={Typography.heading}>{doc.title}</ThemedText>
-                      <View style={styles.dateRow}>
-                        <Icon name="calendar" size={13} color="textSecondary" />
-                        <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                          Record Date: {doc.record_date}
-                        </ThemedText>
-                      </View>
-                      <View style={styles.pillRow}>
-                        <View style={[styles.pill, { backgroundColor: theme.tile }]}>
-                          <Text style={[styles.pillText, { color: theme.accent }]}>
-                            Patient: {activeProfile.name}
-                          </Text>
-                        </View>
-                        <View style={[styles.pill, { backgroundColor: statusBg }]}>
-                          <Text style={[styles.pillText, { color: statusColor }]}>
-                            Status: {verified ? 'Verified' : 'Pending Review'}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    <Glyph
-                      ios="chevron.right"
-                      icon="chevron_right"
-                      size={18}
-                      color={theme.textSecondary}
-                    />
-                  </Pressable>
-                );
-              })}
-
-              {filteredDocs.length === 0 && (
-                <View style={[card, styles.emptyCard]}>
-                  <ThemedText themeColor="textSecondary" style={Typography.body}>
-                    No health records found for {activeProfile.label}.
-                  </ThemedText>
-                </View>
-              )}
-            </View>
+                {enrichedDocs.length === 0 && (
+                  <View style={[card, styles.stateCard]}>
+                    <ThemedText themeColor="textSecondary" style={Typography.body}>
+                      No health records found for this profile.
+                    </ThemedText>
+                  </View>
+                )}
+              </View>
+            )}
           </View>
         </ScrollView>
 
@@ -247,7 +306,7 @@ export default function HealthRecordsScreen() {
           <TextInput
             value={memberName}
             onChangeText={setMemberName}
-            placeholder="Name (e.g., Priya)"
+            placeholder="Full Name (e.g., Mary Thomas)"
             placeholderTextColor={theme.placeholder}
             style={[
               styles.modalInput,
@@ -261,7 +320,7 @@ export default function HealthRecordsScreen() {
           <TextInput
             value={memberRelation}
             onChangeText={setMemberRelation}
-            placeholder="Relationship (e.g., Sister)"
+            placeholder="Relationship (e.g., Mother)"
             placeholderTextColor={theme.placeholder}
             style={[
               styles.modalInput,
@@ -272,7 +331,16 @@ export default function HealthRecordsScreen() {
               },
             ]}
           />
-          <Button label="Add Profile" onPress={handleAddMember} disabled={!memberName.trim()} />
+          {addError && (
+            <ThemedText themeColor="error" style={Typography.caption}>
+              {addError}
+            </ThemedText>
+          )}
+          <Button
+            label={adding ? 'Saving...' : 'Add Profile'}
+            onPress={() => void handleAddMember()}
+            disabled={!memberName.trim() || adding}
+          />
         </Dialog>
       )}
     </SafeAreaView>
@@ -378,9 +446,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
-  emptyCard: {
+  stateCard: {
     padding: Spacing.four,
     alignItems: 'center',
+    gap: Spacing.two,
   },
   footer: {
     paddingHorizontal: Spacing.three,

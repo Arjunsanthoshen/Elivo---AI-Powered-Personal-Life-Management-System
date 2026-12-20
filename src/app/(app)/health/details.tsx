@@ -1,6 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
 import { useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -15,7 +17,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppHeader } from '@/components/app-header';
 import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
-import { formatMeasurementDisplay, type HealthMeasurement } from '@/components/health/data';
+import {
+  filenameFromPath,
+  formatFileSize,
+  formatMeasurementDisplay,
+  formatRecordDate,
+  measurementIcon,
+  type HealthMeasurement,
+} from '@/components/health/data';
 import { HealthIllustration } from '@/components/health/illustrations';
 import { useHealthRecords } from '@/components/health/store';
 import { PdfBadge } from '@/components/reminders/ui';
@@ -33,70 +42,95 @@ export default function ReportDetailsScreen() {
     activeProfile,
     documents,
     measurements,
-    updateMeasurement,
-    verifyDocumentMeasurements,
+    loading,
+    error,
+    refresh,
+    updateMeasurements,
+    getSignedPreviewUrl,
   } = useHealthRecords();
 
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
 
-  const doc =
-    documents.find((d) => d.id === id) ??
-    documents.find((d) => d.family_profile_id === activeProfile.id) ??
-    documents[0];
-
+  const doc = documents.find((d) => d.id === id);
   const docPatient =
-    profiles.find((p) => p.id === doc?.family_profile_id) ?? activeProfile;
+    profiles.find((p) => p.id === (doc?.family_profile_id ?? 'self')) ?? activeProfile;
+  const docMeasurements = doc
+    ? measurements.filter((m) => m.source_document_id === doc.id)
+    : [];
 
-  const docMeasurements = measurements.filter((m) => m.document_id === doc?.id);
-
-  function openTrends(metricName: string, isNumeric: boolean) {
+  function openTrends(metricName: string, unit: string | null, isNumeric: boolean) {
     if (!isNumeric) return;
     router.push({
       pathname: '/health/trends',
-      params: { metric: metricName },
+      params: { metric: metricName, unit: unit ?? '' },
     });
+  }
+
+  async function handlePreviewFile() {
+    if (!doc || previewBusy) return;
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      const signedUrl = await getSignedPreviewUrl(doc.storage_path);
+      await WebBrowser.openBrowserAsync(signedUrl);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Unable to open report preview.');
+    } finally {
+      setPreviewBusy(false);
+    }
   }
 
   function openVerifyModal() {
     const initial: Record<string, string> = {};
     for (const m of docMeasurements) {
-      initial[m.id] =
-        m.numeric_value !== null ? String(m.numeric_value) : (m.text_value ?? '');
+      initial[m.id] = m.numeric_value !== null ? String(m.numeric_value) : (m.text_value ?? '');
     }
     setDraftValues(initial);
+    setSaveError(null);
     setVerifyOpen(true);
   }
 
-  function confirmVerification() {
-    if (!doc) return;
-    for (const m of docMeasurements) {
-      const raw = draftValues[m.id]?.trim() ?? '';
-      if (m.numeric_value !== null) {
-        const parsed = Number(raw);
-        if (!Number.isNaN(parsed) && raw !== '') {
-          updateMeasurement(m.id, { numeric_value: parsed, review_status: 'verified' });
-        } else {
-          updateMeasurement(m.id, { review_status: 'verified' });
+  async function confirmVerification() {
+    if (!doc || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updates = docMeasurements.map((m) => {
+        const raw = draftValues[m.id]?.trim() ?? '';
+        if (m.numeric_value !== null) {
+          const parsed = Number(raw);
+          return {
+            id: m.id,
+            numeric_value: !Number.isNaN(parsed) && raw !== '' ? parsed : m.numeric_value,
+            text_value: m.text_value,
+            review_status: 'verified' as const,
+          };
         }
-      } else {
-        updateMeasurement(m.id, {
+        return {
+          id: m.id,
+          numeric_value: m.numeric_value,
           text_value: raw || m.text_value,
-          review_status: 'verified',
-        });
-      }
+          review_status: 'verified' as const,
+        };
+      });
+      await updateMeasurements(updates);
+      setVerifyOpen(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to verify measurements.');
+    } finally {
+      setSaving(false);
     }
-    verifyDocumentMeasurements(doc.id);
-    setVerifyOpen(false);
   }
 
   const primaryGradient =
     Platform.OS === 'web'
       ? { backgroundImage: theme.buttonGradient }
       : { experimental_backgroundImage: theme.buttonGradient };
-
-  if (!doc) return null;
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]}>
@@ -105,142 +139,188 @@ export default function ReportDetailsScreen() {
           <View style={styles.page}>
             <AppHeader back />
 
-            <View style={styles.patientPillWrap}>
-              <View style={[styles.patientPill, { backgroundColor: theme.tile }]}>
-                <Text style={[styles.patientPillText, { color: theme.accent }]}>
-                  Patient: {docPatient.name}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.hero}>
-              <HealthIllustration kind="details" />
-              <ThemedText accessibilityRole="header" style={[Typography.wordmark, styles.title]}>
-                {doc.title}
-              </ThemedText>
-              <ThemedText themeColor="textSecondary" style={[Typography.caption, styles.subtitle]}>
-                Report details and extracted values
-              </ThemedText>
-            </View>
-
-            <View style={[card, styles.attachmentCard]}>
-              <PdfBadge />
-              <View style={styles.attachmentMeta}>
-                <ThemedText numberOfLines={1} style={styles.fileName}>
-                  {doc.file_name}
-                </ThemedText>
+            {loading ? (
+              <View style={[card, styles.stateCard]}>
+                <ActivityIndicator color={theme.accent} />
                 <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                  Source: {doc.file_source} • {doc.file_size}
+                  Loading report details...
                 </ThemedText>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Preview ${doc.file_name}`}
-                onPress={() => setPreviewOpen(true)}
-                style={({ pressed }) => [
-                  styles.previewButton,
-                  { backgroundColor: theme.tile },
-                  pressed && styles.pressed,
-                ]}>
-                <Glyph ios="eye.fill" icon="visibility" size={18} color={theme.accent} />
-              </Pressable>
-            </View>
-
-            <View style={styles.section}>
-              <View style={styles.sectionHeader}>
-                <ThemedText style={Typography.heading}>Extracted Values</ThemedText>
-                <ThemedText themeColor="textSecondary" style={Typography.compact}>
-                  Review status shown
+            ) : error ? (
+              <View style={[card, styles.stateCard]}>
+                <ThemedText themeColor="error" style={Typography.body}>
+                  {error}
+                </ThemedText>
+                <Button label="Retry" variant="outline" onPress={() => void refresh()} />
+              </View>
+            ) : !doc ? (
+              <View style={[card, styles.stateCard]}>
+                <ThemedText themeColor="textSecondary" style={Typography.body}>
+                  Health record not found for this profile.
                 </ThemedText>
               </View>
+            ) : (
+              <>
+                <View style={styles.patientPillWrap}>
+                  <View style={[styles.patientPill, { backgroundColor: theme.tile }]}>
+                    <Text style={[styles.patientPillText, { color: theme.accent }]}>
+                      Patient: {docPatient.full_name}
+                    </Text>
+                  </View>
+                </View>
 
-              <View style={[card, styles.valuesCard]}>
-                {docMeasurements.map((item: HealthMeasurement, index) => {
-                  const verified = item.review_status === 'verified';
-                  const statusColor = verified ? theme.success : theme.warning;
-                  const statusBg = verified ? theme.success + '18' : theme.warning + '18';
-                  const isNumeric = item.numeric_value !== null;
+                <View style={styles.hero}>
+                  <HealthIllustration kind="details" />
+                  <ThemedText accessibilityRole="header" style={[Typography.wordmark, styles.title]}>
+                    {doc.title}
+                  </ThemedText>
+                  <ThemedText
+                    themeColor="textSecondary"
+                    style={[Typography.caption, styles.subtitle]}>
+                    Report details and extracted values
+                  </ThemedText>
+                </View>
 
-                  return (
-                    <Pressable
-                      key={item.id}
-                      accessibilityRole={isNumeric ? 'button' : 'text'}
-                      onPress={() => openTrends(item.metric_name, isNumeric)}
-                      style={({ pressed }) => [
-                        styles.measurementRow,
-                        index > 0 && {
-                          borderTopWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.divider,
-                        },
-                        isNumeric && pressed && styles.pressed,
-                      ]}>
-                      <View style={[styles.iconBadge, { backgroundColor: theme.tile }]}>
-                        <Glyph
-                          ios={item.icon.ios}
-                          icon={item.icon.android}
-                          size={19}
-                          color={theme.accent}
-                        />
-                      </View>
-                      <View style={styles.measurementInfo}>
-                        <ThemedText style={styles.measurementName}>{item.metric_name}</ThemedText>
-                        <ThemedText themeColor="textSecondary" style={Typography.compact}>
-                          {item.recorded_at}
-                        </ThemedText>
-                      </View>
-                      <View style={styles.measurementRight}>
-                        <ThemedText style={styles.measurementValue}>
-                          {formatMeasurementDisplay(item)}
-                        </ThemedText>
-                        <View style={[styles.statusBadge, { backgroundColor: statusBg }]}>
-                          <Text style={[styles.statusText, { color: statusColor }]}>
-                            {verified ? 'Verified' : 'Pending Review'}
-                          </Text>
-                        </View>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
+                <View style={[card, styles.attachmentCard]}>
+                  <PdfBadge />
+                  <View style={styles.attachmentMeta}>
+                    <ThemedText numberOfLines={1} style={styles.fileName}>
+                      {filenameFromPath(doc.storage_path, doc.title)}
+                    </ThemedText>
+                    <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                      Source: Uploaded Report • {formatFileSize(doc.file_size_bytes)}
+                    </ThemedText>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Preview uploaded report"
+                    disabled={previewBusy}
+                    onPress={() => void handlePreviewFile()}
+                    style={({ pressed }) => [
+                      styles.previewButton,
+                      { backgroundColor: theme.tile },
+                      (pressed || previewBusy) && styles.pressed,
+                    ]}>
+                    {previewBusy ? (
+                      <ActivityIndicator size="small" color={theme.accent} />
+                    ) : (
+                      <Glyph ios="eye.fill" icon="visibility" size={18} color={theme.accent} />
+                    )}
+                  </Pressable>
+                </View>
+
+                <View style={styles.section}>
+                  <View style={styles.sectionHeader}>
+                    <ThemedText style={Typography.heading}>Extracted Values</ThemedText>
+                    <ThemedText themeColor="textSecondary" style={Typography.compact}>
+                      Review status shown
+                    </ThemedText>
+                  </View>
+
+                  {docMeasurements.length > 0 ? (
+                    <View style={[card, styles.valuesCard]}>
+                      {docMeasurements.map((item: HealthMeasurement, index) => {
+                        const verified = item.review_status === 'verified';
+                        const dismissed = item.review_status === 'dismissed';
+                        const statusColor = verified
+                          ? theme.success
+                          : dismissed
+                            ? theme.textSecondary
+                            : theme.warning;
+                        const statusBg = statusColor + '18';
+                        const isNumeric = item.numeric_value !== null;
+                        const icon = measurementIcon(item.measurement_name);
+
+                        return (
+                          <Pressable
+                            key={item.id}
+                            accessibilityRole={isNumeric ? 'button' : 'text'}
+                            onPress={() => openTrends(item.measurement_name, item.unit, isNumeric)}
+                            style={({ pressed }) => [
+                              styles.measurementRow,
+                              index > 0 && {
+                                borderTopWidth: StyleSheet.hairlineWidth,
+                                borderColor: theme.divider,
+                              },
+                              isNumeric && pressed && styles.pressed,
+                            ]}>
+                            <View style={[styles.iconBadge, { backgroundColor: theme.tile }]}>
+                              <Glyph
+                                ios={icon.ios}
+                                icon={icon.android}
+                                size={19}
+                                color={theme.accent}
+                              />
+                            </View>
+                            <View style={styles.measurementInfo}>
+                              <ThemedText style={styles.measurementName}>
+                                {item.measurement_name}
+                              </ThemedText>
+                              <ThemedText themeColor="textSecondary" style={Typography.compact}>
+                                {formatRecordDate(item.measured_on ?? doc.uploaded_at)}
+                              </ThemedText>
+                            </View>
+                            <View style={styles.measurementRight}>
+                              <ThemedText style={styles.measurementValue}>
+                                {formatMeasurementDisplay(item)}
+                              </ThemedText>
+                              <View style={[styles.statusBadge, { backgroundColor: statusBg }]}>
+                                <Text style={[styles.statusText, { color: statusColor }]}>
+                                  {verified
+                                    ? 'Verified'
+                                    : dismissed
+                                      ? 'Dismissed'
+                                      : 'Pending Review'}
+                                </Text>
+                              </View>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <View style={[card, styles.stateCard]}>
+                      <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                        No measurements extracted for this report yet (status: {doc.processing_status}).
+                      </ThemedText>
+                    </View>
+                  )}
+                </View>
+              </>
+            )}
           </View>
         </ScrollView>
 
-        <View style={[styles.footer, { backgroundColor: theme.background }]}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={openVerifyModal}
-            style={({ pressed }) => [
-              styles.ctaButton,
-              { backgroundColor: theme.button },
-              primaryGradient,
-              pressed && styles.pressed,
-            ]}>
-            <Glyph
-              ios="checkmark.shield.fill"
-              icon="verified_user"
-              size={20}
-              color={theme.onButton}
-            />
-            <Text style={[Typography.button, { color: theme.onButton }]}>
-              Review & Verify Values
-            </Text>
-          </Pressable>
-        </View>
+        {doc && docMeasurements.length > 0 && (
+          <View style={[styles.footer, { backgroundColor: theme.background }]}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={openVerifyModal}
+              style={({ pressed }) => [
+                styles.ctaButton,
+                { backgroundColor: theme.button },
+                primaryGradient,
+                pressed && styles.pressed,
+              ]}>
+              <Glyph
+                ios="checkmark.shield.fill"
+                icon="verified_user"
+                size={20}
+                color={theme.onButton}
+              />
+              <Text style={[Typography.button, { color: theme.onButton }]}>
+                Review & Verify Values
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </View>
 
-      {previewOpen && (
-        <Dialog title={doc.file_name} cancel="Close" close={() => setPreviewOpen(false)}>
-          <ThemedText themeColor="textSecondary" style={Typography.caption}>
-            {doc.file_source} • {doc.file_size} • {doc.record_date}
+      {previewError && (
+        <Dialog title="Preview Unavailable" cancel="Close" close={() => setPreviewError(null)}>
+          <ThemedText themeColor="error" style={Typography.caption}>
+            {previewError}
           </ThemedText>
-          <View style={[styles.previewBox, { backgroundColor: theme.summary, borderColor: theme.divider }]}>
-            {doc.summary_notes.map((note) => (
-              <ThemedText key={note} style={Typography.caption}>
-                • {note}
-              </ThemedText>
-            ))}
-          </View>
         </Dialog>
       )}
 
@@ -263,7 +343,7 @@ export default function ReportDetailsScreen() {
             {docMeasurements.map((item) => (
               <View key={item.id} style={styles.editRow}>
                 <View style={styles.editLabelWrap}>
-                  <ThemedText style={styles.measurementName}>{item.metric_name}</ThemedText>
+                  <ThemedText style={styles.measurementName}>{item.measurement_name}</ThemedText>
                   {!!item.unit && (
                     <ThemedText themeColor="textSecondary" style={Typography.compact}>
                       Unit: {item.unit}
@@ -288,8 +368,18 @@ export default function ReportDetailsScreen() {
               </View>
             ))}
 
+            {saveError && (
+              <ThemedText themeColor="error" style={Typography.caption}>
+                {saveError}
+              </ThemedText>
+            )}
+
             <View style={styles.modalActions}>
-              <Button label="Confirm & Verify" onPress={confirmVerification} />
+              <Button
+                label={saving ? 'Saving...' : 'Confirm & Verify'}
+                onPress={() => void confirmVerification()}
+                disabled={saving}
+              />
               <Button label="Cancel" variant="outline" onPress={() => setVerifyOpen(false)} />
             </View>
           </Pressable>
@@ -411,6 +501,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  stateCard: {
+    padding: Spacing.four,
+    alignItems: 'center',
+    gap: Spacing.two,
+  },
   footer: {
     paddingHorizontal: Spacing.three,
     paddingTop: Spacing.two,
@@ -424,12 +519,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 10,
     paddingHorizontal: Spacing.four,
-  },
-  previewBox: {
-    padding: Spacing.three,
-    borderRadius: 12,
-    borderWidth: 1,
-    gap: Spacing.one,
   },
   scrim: {
     flex: 1,
