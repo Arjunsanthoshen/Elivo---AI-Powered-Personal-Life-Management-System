@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
-import type { Biomarker } from '@/components/health/data';
+import type { NumericTrendSeries } from '@/components/health/data';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -14,23 +14,23 @@ function formatTick(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
-export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
+export function TrendChartCard({ trend }: { trend: NumericTrendSeries }) {
   const theme = useTheme();
   const card = useCardStyle();
   const [plotWidth, setPlotWidth] = useState(0);
 
   const ticks: number[] = [];
-  for (let v = biomarker.yMax; v >= biomarker.yMin - 0.0001; v -= biomarker.yStep) {
+  for (let v = trend.yMax; v >= trend.yMin - 0.0001; v -= trend.yStep) {
     ticks.push(Number(v.toFixed(2)));
   }
 
-  const range = biomarker.yMax - biomarker.yMin || 1;
+  const range = trend.yMax - trend.yMin || 1;
   const sidePadding = 26;
   const usableWidth = Math.max(plotWidth - sidePadding * 2, 1);
 
-  const coords = biomarker.series.map((point, index) => {
-    const xRatio = biomarker.series.length > 1 ? index / (biomarker.series.length - 1) : 0.5;
-    const yRatio = (point.value - biomarker.yMin) / range;
+  const coords = trend.series.map((point, index) => {
+    const xRatio = trend.series.length > 1 ? index / (trend.series.length - 1) : 0.5;
+    const yRatio = (point.value - trend.yMin) / range;
     const clamped = Math.max(0, Math.min(1, yRatio));
     return {
       ...point,
@@ -62,18 +62,21 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
   return (
     <View style={[card, styles.card]}>
       <View style={styles.headerRow}>
-        <ThemedText style={Typography.heading}>{biomarker.name} Trend</ThemedText>
-        <View style={[styles.unitPill, { backgroundColor: theme.tile }]}>
-          <ThemedText themeColor="accent" style={styles.unitText}>
-            {biomarker.unit}
-          </ThemedText>
-        </View>
+        <ThemedText style={Typography.heading}>{trend.metric_name} Trend</ThemedText>
+        {!!trend.unit && (
+          <View style={[styles.unitPill, { backgroundColor: theme.tile }]}>
+            <ThemedText themeColor="accent" style={styles.unitText}>
+              {trend.unit}
+            </ThemedText>
+          </View>
+        )}
       </View>
 
       <View style={styles.chartBody}>
         <View style={styles.yAxisTitleWrap}>
           <Text numberOfLines={1} style={[styles.yAxisTitle, { color: theme.textSecondary }]}>
-            {biomarker.name} ({biomarker.unit})
+            {trend.metric_name}
+            {trend.unit ? ` (${trend.unit})` : ''}
           </Text>
         </View>
 
@@ -89,7 +92,6 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
           <View
             style={styles.plotArea}
             onLayout={(event) => setPlotWidth(event.nativeEvent.layout.width)}>
-            {/* Horizontal gridlines */}
             {ticks.map((tick, idx) => {
               const top = (idx / Math.max(ticks.length - 1, 1)) * CHART_HEIGHT;
               return (
@@ -100,7 +102,6 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
               );
             })}
 
-            {/* Soft vertical teal area fill */}
             {plotWidth > 0 &&
               Array.from({ length: AREA_SLICES }).map((_, index) => {
                 const startX = coords[0]?.x ?? sidePadding;
@@ -127,7 +128,6 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
                 );
               })}
 
-            {/* Line segments */}
             {plotWidth > 0 &&
               coords.slice(0, -1).map((point, index) => {
                 const next = coords[index + 1];
@@ -139,7 +139,7 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
                 const midY = (point.y + next.y) / 2;
                 return (
                   <View
-                    key={point.date}
+                    key={`${point.date}-${index}`}
                     style={[
                       styles.segment,
                       {
@@ -154,10 +154,9 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
                 );
               })}
 
-            {/* Hollow white-centered circular markers + floating pill value badges */}
             {plotWidth > 0 &&
-              coords.map((point) => (
-                <View key={point.date} style={styles.markerGroup}>
+              coords.map((point, index) => (
+                <View key={`${point.date}-${index}`} style={styles.markerGroup}>
                   <View
                     style={[
                       styles.valuePill,
@@ -188,9 +187,9 @@ export function TrendChartCard({ biomarker }: { biomarker: Biomarker }) {
           </View>
 
           <View style={styles.xAxisRow}>
-            {biomarker.series.map((point) => (
+            {trend.series.map((point, index) => (
               <ThemedText
-                key={point.date}
+                key={`${point.date}-${index}`}
                 themeColor="textSecondary"
                 numberOfLines={1}
                 style={styles.xLabel}>

@@ -5,171 +5,196 @@ export type SymbolIcon = {
   android: AndroidSymbol;
 };
 
+export type ReviewStatus = 'pending' | 'verified' | 'dismissed';
+export type ProcessingStatus = 'uploaded' | 'processing' | 'completed' | 'failed';
+export type OverallReportStatus = 'pending' | 'verified' | 'processing' | 'failed';
+
+export const NON_DIAGNOSTIC_DISCLAIMER =
+  'For tracking and informational use only — not a medical diagnosis.';
+
+export type FamilyProfile = {
+  id: string; // 'self' represents family_profile_id = null
+  label: string;
+  full_name: string;
+  relationship: string;
+};
+
+export const SELF_PROFILE: FamilyProfile = {
+  id: 'self',
+  label: 'Self (Me)',
+  full_name: 'Self',
+  relationship: 'Self',
+};
+
+export type HealthDocument = {
+  id: string;
+  owner_user_id: string;
+  family_profile_id: string | null;
+  title: string;
+  document_type: string;
+  storage_path: string;
+  mime_type: string;
+  file_size_bytes: number;
+  processing_status: ProcessingStatus;
+  uploaded_at: string;
+  updated_at: string | null;
+};
+
+export type HealthMeasurement = {
+  id: string;
+  owner_user_id: string;
+  source_document_id: string;
+  measurement_name: string;
+  numeric_value: number | null;
+  text_value: string | null;
+  unit: string | null;
+  measured_on: string | null;
+  review_status: ReviewStatus;
+  created_at: string | null;
+};
+
 export type TrendPoint = {
   date: string;
   value: number;
 };
 
-export type Biomarker = {
-  id: string;
-  recordId: string;
-  name: string;
-  date: string;
-  value: string;
+export type NumericTrendSeries = {
+  metric_name: string;
   unit: string;
-  icon: SymbolIcon;
   yMin: number;
   yMax: number;
   yStep: number;
-  referenceRange: string;
   series: TrendPoint[];
 };
 
-export type HealthRecord = {
-  id: string;
-  title: string;
-  recordDate: string;
-  icon: SymbolIcon;
-  fileName: string;
-  fileSource: string;
-  fileSize: string;
-  summaryNotes: string[];
-  biomarkerIds: string[];
+export type NumericMetricOption = {
+  measurement_name: string;
+  unit: string;
+  key: string;
+  count: number;
 };
 
-export const initialBiomarkers: Biomarker[] = [
-  {
-    id: 'hemoglobin',
-    recordId: 'blood-test',
-    name: 'Hemoglobin',
-    date: '12 Mar 2025',
-    value: '14.2',
-    unit: 'g/dL',
-    icon: { ios: 'flask.fill', android: 'science' },
-    yMin: 11,
-    yMax: 17,
-    yStep: 1.5,
-    referenceRange: '13.5 – 17.5 g/dL',
-    series: [
-      { date: '10 Jan 2025', value: 13.6 },
-      { date: '12 Feb 2025', value: 13.9 },
-      { date: '12 Mar 2025', value: 14.2 },
-    ],
-  },
-  {
-    id: 'total-cholesterol',
-    recordId: 'blood-test',
-    name: 'Total Cholesterol',
-    date: '12 Mar 2025',
-    value: '182',
-    unit: 'mg/dL',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-    yMin: 140,
-    yMax: 220,
-    yStep: 20,
-    referenceRange: '< 200 mg/dL (Desirable)',
-    series: [
-      { date: '10 Jan 2025', value: 198 },
-      { date: '12 Feb 2025', value: 190 },
-      { date: '12 Mar 2025', value: 182 },
-    ],
-  },
-  {
-    id: 'triglycerides',
-    recordId: 'blood-test',
-    name: 'Triglycerides',
-    date: '12 Mar 2025',
-    value: '128',
-    unit: 'mg/dL',
-    icon: { ios: 'circle.hexagongrid.fill', android: 'grain' },
-    yMin: 100,
-    yMax: 180,
-    yStep: 20,
-    referenceRange: '< 150 mg/dL (Normal)',
-    series: [
-      { date: '10 Jan 2025', value: 148 },
-      { date: '12 Feb 2025', value: 136 },
-      { date: '12 Mar 2025', value: 128 },
-    ],
-  },
-  {
-    id: 'iop',
-    recordId: 'eye-exam',
-    name: 'Intraocular Pressure',
-    date: '05 Feb 2025',
-    value: '14',
-    unit: 'mmHg',
-    icon: { ios: 'eye.fill', android: 'visibility' },
-    yMin: 10,
-    yMax: 22,
-    yStep: 3,
-    referenceRange: '10 – 21 mmHg',
-    series: [
-      { date: '15 Aug 2024', value: 16 },
-      { date: '10 Nov 2024', value: 15 },
-      { date: '05 Feb 2025', value: 14 },
-    ],
-  },
-  {
-    id: 'sphere-od',
-    recordId: 'eye-exam',
-    name: 'Right Eye Sphere',
-    date: '05 Feb 2025',
-    value: '-1.25',
-    unit: 'D',
-    icon: { ios: 'eyeglasses', android: 'eyeglasses' },
-    yMin: -2.0,
-    yMax: 0,
-    yStep: 0.5,
-    referenceRange: 'Stable prescription',
-    series: [
-      { date: '15 Aug 2024', value: -1.0 },
-      { date: '10 Nov 2024', value: -1.25 },
-      { date: '05 Feb 2025', value: -1.25 },
-    ],
-  },
-];
-
-export const initialHealthRecords: HealthRecord[] = [
-  {
-    id: 'blood-test',
-    title: 'Blood Test',
-    recordDate: '12 Mar 2025',
-    icon: { ios: 'drop.fill', android: 'water_drop' },
-    fileName: 'Blood_Test_Report.pdf',
-    fileSource: 'Uploaded Report',
-    fileSize: '1.2 MB',
-    summaryNotes: [
-      'Complete Blood Count & Lipid Profile',
-      'Fasting sample collected at 8:15 AM',
-      'All extracted markers within target range',
-    ],
-    biomarkerIds: ['hemoglobin', 'total-cholesterol', 'triglycerides'],
-  },
-  {
-    id: 'eye-exam',
-    title: 'Eye Exam',
-    recordDate: '05 Feb 2025',
-    icon: { ios: 'eye.fill', android: 'visibility' },
-    fileName: 'Eye_Exam_Report.pdf',
-    fileSource: 'Uploaded Report',
-    fileSize: '840 KB',
-    summaryNotes: [
-      'Comprehensive Optometry & Tonometry Check',
-      'Retinal scan normal, no signs of strain',
-      'Annual follow-up recommended in Feb 2026',
-    ],
-    biomarkerIds: ['iop', 'sphere-od'],
-  },
-];
-
-export function getHealthRecord(id?: string): HealthRecord {
-  return initialHealthRecords.find((record) => record.id === id) ?? initialHealthRecords[0];
+export function formatRecordDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
+  return parsed.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
-export function getBiomarker(id?: string): Biomarker {
-  return (
-    initialBiomarkers.find((item) => item.id === id) ??
-    initialBiomarkers.find((item) => item.id === 'total-cholesterol')!
-  );
+export function formatFileSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function filenameFromPath(storagePath: string, fallbackTitle: string): string {
+  const part = storagePath.split('/').pop() ?? '';
+  // Strip leading "<uuid>-" prefix if present
+  const cleaned = part.replace(/^[0-9a-fA-F-]{36}-/, '');
+  return cleaned || `${fallbackTitle.replace(/\s+/g, '_')}.pdf`;
+}
+
+export function computeOverallStatus(
+  processingStatus: ProcessingStatus,
+  measurements: HealthMeasurement[],
+): { status: OverallReportStatus; pendingCount: number } {
+  const pendingCount = measurements.filter((m) => m.review_status === 'pending').length;
+  if (processingStatus === 'uploaded' || processingStatus === 'processing') {
+    return { status: 'processing', pendingCount };
+  }
+  if (processingStatus === 'failed') {
+    return { status: 'failed', pendingCount };
+  }
+  if (pendingCount > 0) {
+    return { status: 'pending', pendingCount };
+  }
+  return { status: 'verified', pendingCount: 0 };
+}
+
+export function primaryDocumentDate(
+  doc: HealthDocument,
+  measurements: HealthMeasurement[],
+): string {
+  const dates = measurements
+    .map((m) => m.measured_on)
+    .filter((d): d is string => Boolean(d))
+    .sort();
+  if (dates.length > 0) return dates[0];
+  return doc.uploaded_at;
+}
+
+export function documentIcon(documentType: string): SymbolIcon {
+  const t = documentType.toLowerCase();
+  if (t.includes('eye')) return { ios: 'eye.fill', android: 'visibility' };
+  if (t.includes('lipid') || t.includes('cardio') || t.includes('ecg')) {
+    return { ios: 'waveform.path.ecg', android: 'monitor_heart' };
+  }
+  return { ios: 'drop.fill', android: 'water_drop' };
+}
+
+export function measurementIcon(metricName: string): SymbolIcon {
+  const m = metricName.toLowerCase();
+  if (m.includes('cholesterol') || m.includes('glucose') || m.includes('sugar')) {
+    return { ios: 'drop.fill', android: 'water_drop' };
+  }
+  if (m.includes('eye') || m.includes('visual') || m.includes('acuity')) {
+    return { ios: 'eye.fill', android: 'visibility' };
+  }
+  if (m.includes('triglyceride')) {
+    return { ios: 'circle.hexagongrid.fill', android: 'grain' };
+  }
+  return { ios: 'flask.fill', android: 'science' };
+}
+
+export function formatMeasurementDisplay(item: HealthMeasurement): string {
+  if (item.numeric_value !== null) {
+    return item.unit ? `${item.numeric_value} ${item.unit}` : String(item.numeric_value);
+  }
+  return item.text_value ?? '—';
+}
+
+export function buildNumericTrendSeries(
+  measurements: HealthMeasurement[],
+  metricName: string,
+  unit: string,
+): NumericTrendSeries | null {
+  const numericPoints = measurements
+    .filter(
+      (m) =>
+        m.measurement_name === metricName &&
+        (m.unit ?? '') === unit &&
+        m.numeric_value !== null &&
+        m.measured_on !== null,
+    )
+    .sort(
+      (a, b) =>
+        new Date(a.measured_on as string).getTime() - new Date(b.measured_on as string).getTime(),
+    );
+
+  if (numericPoints.length === 0) return null;
+
+  const values = numericPoints.map((p) => p.numeric_value as number);
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+
+  const padding = Math.max((rawMax - rawMin) * 0.35, 2);
+  const yMin = Math.floor(rawMin - padding);
+  const yMax = Math.ceil(rawMax + padding);
+  const yStep = Number(((yMax - yMin) / 4).toFixed(1)) || 1;
+
+  return {
+    metric_name: metricName,
+    unit,
+    yMin,
+    yMax,
+    yStep,
+    series: numericPoints.map((p) => ({
+      date: formatRecordDate(p.measured_on),
+      value: p.numeric_value as number,
+    })),
+  };
 }
