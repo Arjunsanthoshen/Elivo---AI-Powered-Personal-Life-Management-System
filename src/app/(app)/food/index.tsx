@@ -1,80 +1,108 @@
 import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app-header';
-import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
 import { FoodIllustration } from '@/components/food/illustrations';
 import { useFoodLog } from '@/components/food/store';
 import { ThemedText } from '@/components/themed-text';
-import { MaxContentWidth, Spacing, Typography } from '@/constants/theme';
+import { Controls, MaxContentWidth, Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
-
-function DemoThaliPreview() {
-  return (
-    <View style={styles.thaliScene} accessibilityLabel="Demo Indian thali with rice, dal, and mixed vegetables">
-      <View style={styles.thaliPlate}>
-        <View style={styles.riceMound}>
-          <View style={styles.riceHighlight} />
-        </View>
-        <View style={styles.thaliBowls}>
-          <View style={styles.katori}>
-            <View style={styles.dalFill}>
-              <View style={styles.garnishDot} />
-            </View>
-          </View>
-          <View style={styles.katori}>
-            <View style={styles.vegFill}>
-              <View style={[styles.vegBit, { backgroundColor: '#F97316', top: 10, left: 12 }]} />
-              <View style={[styles.vegBit, { backgroundColor: '#16A34A', top: 22, left: 26 }]} />
-              <View style={[styles.vegBit, { backgroundColor: '#EAB308', top: 26, left: 10 }]} />
-            </View>
-          </View>
-        </View>
-      </View>
-    </View>
-  );
-}
 
 export default function CaptureMealScreen() {
   const theme = useTheme();
   const card = useCardStyle();
-  const { photoUri, useDemoPhoto, setPhotoUri, resetEstimate } = useFoodLog();
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [galleryOpen, setGalleryOpen] = useState(false);
+  const {
+    selectedImage,
+    setSelectedImage,
+    mealDescription,
+    setMealDescription,
+    analyzing,
+    analyzeError,
+    analyzeMeal,
+  } = useFoodLog();
 
-  const hasImage = Boolean(photoUri) || useDemoPhoto;
+  const [notice, setNotice] = useState<string | null>(null);
 
-  function openGalleryPicker() {
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = 'image/*';
-      input.onchange = () => {
-        const file = input.files?.[0];
-        if (!file) return;
-        const url = URL.createObjectURL(file);
-        setPhotoUri(url, false);
-      };
-      input.click();
-      return;
+  const canAnalyze = (Boolean(selectedImage) || mealDescription.trim().length > 0) && !analyzing;
+
+  async function pickImage(capture: boolean) {
+    try {
+      if (capture) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          setNotice('Camera permission is required to take a meal photo.');
+          return;
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          setNotice('Gallery permission is required to choose a meal photo.');
+          return;
+        }
+      }
+
+      const result = capture
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            quality: 0.85,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.85,
+          });
+
+      if (result.canceled || !result.assets?.length) return;
+      const asset = result.assets[0];
+      setSelectedImage({
+        uri: asset.uri,
+        name: asset.fileName ?? (capture ? 'meal-camera.jpg' : 'meal-gallery.jpg'),
+        mimeType: asset.mimeType ?? 'image/jpeg',
+        file: asset.file,
+      });
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : 'Unable to open image picker on this device.',
+      );
     }
-    setGalleryOpen(true);
   }
 
-  function handleAnalyze() {
-    resetEstimate();
-    router.push('/food/estimate');
+  async function handleAnalyze() {
+    Keyboard.dismiss();
+    const ok = await analyzeMeal();
+    if (ok) {
+      router.push('/food/estimate');
+    }
   }
+
+  const primaryGradient =
+    Platform.OS === 'web'
+      ? { backgroundImage: theme.buttonGradient }
+      : { experimental_backgroundImage: theme.buttonGradient };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]}>
       <View style={styles.pageWrap}>
-        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}>
           <View style={styles.page}>
             <AppHeader />
 
@@ -84,27 +112,23 @@ export default function CaptureMealScreen() {
                 Capture Your Meal
               </ThemedText>
               <ThemedText themeColor="textSecondary" style={[Typography.caption, styles.subtitle]}>
-                Take a photo or choose from your gallery to analyze food and calories.
+                Take a photo, choose from gallery, or describe your food.
               </ThemedText>
             </View>
 
             <View style={[card, styles.previewCard]}>
-              {hasImage ? (
+              {selectedImage ? (
                 <>
-                  {photoUri ? (
-                    <Image
-                      source={{ uri: photoUri }}
-                      contentFit="cover"
-                      style={styles.previewImage}
-                      accessibilityLabel="Selected meal photo"
-                    />
-                  ) : (
-                    <DemoThaliPreview />
-                  )}
+                  <Image
+                    source={{ uri: selectedImage.uri }}
+                    contentFit="cover"
+                    style={styles.previewImage}
+                    accessibilityLabel="Selected meal photo"
+                  />
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Clear meal photo"
-                    onPress={() => setPhotoUri(null, false)}
+                    onPress={() => setSelectedImage(null)}
                     style={({ pressed }) => [
                       styles.clearButton,
                       { backgroundColor: theme.card, borderColor: theme.divider },
@@ -115,19 +139,16 @@ export default function CaptureMealScreen() {
                 </>
               ) : (
                 <View style={[styles.emptyPreview, { backgroundColor: theme.tile }]}>
-                  <Glyph ios="photo.on.rectangle.angled" icon="add_photo_alternate" size={38} color={theme.accent} />
+                  <Glyph
+                    ios="photo.on.rectangle.angled"
+                    icon="add_photo_alternate"
+                    size={36}
+                    color={theme.accent}
+                  />
                   <ThemedText style={styles.emptyTitle}>No meal photo selected</ThemedText>
-                  <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                    Use Camera or Gallery below, or restore the demo thali.
+                  <ThemedText themeColor="textSecondary" style={[Typography.caption, styles.emptySub]}>
+                    Use Camera, Gallery, or describe your meal below.
                   </ThemedText>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setPhotoUri(null, true)}
-                    style={[styles.restorePill, { backgroundColor: theme.card, borderColor: theme.accent }]}>
-                    <ThemedText themeColor="accent" style={styles.restoreText}>
-                      Use Demo Thali
-                    </ThemedText>
-                  </Pressable>
                 </View>
               )}
             </View>
@@ -136,60 +157,106 @@ export default function CaptureMealScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Camera"
-                onPress={() => setCameraOpen(true)}
-                style={({ pressed }) => [card, styles.sourceButton, pressed && styles.pressed]}>
-                <View style={[styles.sourceIcon, { backgroundColor: theme.tile }]}>
-                  <Glyph ios="camera.fill" icon="photo_camera" size={22} color={theme.accent} />
-                </View>
-                <ThemedText style={styles.sourceLabel}>Camera</ThemedText>
+                onPress={() => void pickImage(true)}
+                style={({ pressed }) => [
+                  styles.sourceButton,
+                  { backgroundColor: theme.card, borderColor: theme.accent },
+                  pressed && styles.pressed,
+                ]}>
+                <Glyph ios="camera.fill" icon="photo_camera" size={20} color={theme.accent} />
+                <Text style={[styles.sourceLabel, { color: theme.accent }]}>Camera</Text>
               </Pressable>
 
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Gallery"
-                onPress={openGalleryPicker}
-                style={({ pressed }) => [card, styles.sourceButton, pressed && styles.pressed]}>
-                <View style={[styles.sourceIcon, { backgroundColor: theme.tile }]}>
-                  <Glyph ios="photo.fill" icon="photo_library" size={22} color={theme.accent} />
-                </View>
-                <ThemedText style={styles.sourceLabel}>Gallery</ThemedText>
+                onPress={() => void pickImage(false)}
+                style={({ pressed }) => [
+                  styles.sourceButton,
+                  { backgroundColor: theme.card, borderColor: theme.accent },
+                  pressed && styles.pressed,
+                ]}>
+                <Glyph ios="photo.fill" icon="photo_library" size={20} color={theme.accent} />
+                <Text style={[styles.sourceLabel, { color: theme.accent }]}>Gallery</Text>
               </Pressable>
             </View>
+
+            <View style={styles.textSection}>
+              <ThemedText themeColor="textSecondary" style={styles.sectionDividerLabel}>
+                Or Type Meal Description
+              </ThemedText>
+
+              <View style={[card, styles.descriptionCard]}>
+                <View style={styles.descriptionHeader}>
+                  <View style={[styles.pencilBadge, { backgroundColor: theme.tile }]}>
+                    <Glyph ios="pencil" icon="edit" size={16} color={theme.accent} />
+                  </View>
+                  <ThemedText style={styles.descriptionTitle}>
+                    Log Meal via Text / Description
+                  </ThemedText>
+                </View>
+                <TextInput
+                  value={mealDescription}
+                  onChangeText={setMealDescription}
+                  placeholder="Type what you ate (e.g. '2 rotis, bowl of dal, salad')"
+                  placeholderTextColor={theme.placeholder}
+                  multiline
+                  accessibilityLabel="Meal description"
+                  style={[
+                    Typography.input,
+                    styles.descriptionInput,
+                    {
+                      backgroundColor: theme.input,
+                      borderColor: theme.inputBorder,
+                      color: theme.text,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+
+            {analyzeError && (
+              <View
+                style={[
+                  styles.errorBox,
+                  { backgroundColor: theme.error + '12', borderColor: theme.error + '45' },
+                ]}>
+                <ThemedText themeColor="error" style={Typography.caption}>
+                  {analyzeError}
+                </ThemedText>
+              </View>
+            )}
           </View>
         </ScrollView>
 
         <View style={[styles.footer, { backgroundColor: theme.background }]}>
-          <Button label="Analyze Meal" onPress={handleAnalyze} disabled={!hasImage} />
+          <Pressable
+            accessibilityRole="button"
+            disabled={!canAnalyze}
+            onPress={() => void handleAnalyze()}
+            style={({ pressed }) => [
+              styles.ctaButton,
+              { backgroundColor: theme.button },
+              primaryGradient,
+              (!canAnalyze || pressed) && styles.pressed,
+            ]}>
+            {analyzing ? (
+              <ActivityIndicator size="small" color={theme.onButton} />
+            ) : (
+              <Glyph ios="sparkles" icon="auto_awesome" size={20} color={theme.onButton} />
+            )}
+            <Text style={[Typography.button, { color: theme.onButton }]}>
+              {analyzing ? 'Analyzing Meal...' : 'Analyze Meal'}
+            </Text>
+          </Pressable>
         </View>
       </View>
 
-      {cameraOpen && (
-        <Dialog title="Camera Capture" cancel="Cancel" close={() => setCameraOpen(false)}>
+      {notice && (
+        <Dialog title="Photo Selection" cancel="OK" close={() => setNotice(null)}>
           <ThemedText themeColor="textSecondary" style={Typography.caption}>
-            Capture a live meal photo or use the sample Indian thali photo for local testing.
+            {notice}
           </ThemedText>
-          <Button
-            label="Capture Demo Meal"
-            onPress={() => {
-              setPhotoUri(null, true);
-              setCameraOpen(false);
-            }}
-          />
-        </Dialog>
-      )}
-
-      {galleryOpen && (
-        <Dialog title="Choose Meal Photo" cancel="Cancel" close={() => setGalleryOpen(false)}>
-          <ThemedText themeColor="textSecondary" style={Typography.caption}>
-            Select a sample meal image for local testing.
-          </ThemedText>
-          <Button
-            label="Indian Thali (Rice, Dal & Veg)"
-            onPress={() => {
-              setPhotoUri(null, true);
-              setGalleryOpen(false);
-            }}
-          />
         </Dialog>
       )}
     </SafeAreaView>
@@ -227,82 +294,12 @@ const styles = StyleSheet.create({
   previewCard: {
     borderRadius: 20,
     overflow: 'hidden',
-    height: 230,
+    height: 210,
     position: 'relative',
   },
   previewImage: {
     width: '100%',
     height: '100%',
-  },
-  thaliScene: {
-    flex: 1,
-    backgroundColor: '#E8ECEF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  thaliPlate: {
-    width: 196,
-    height: 196,
-    borderRadius: 98,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 6,
-    borderColor: '#CBD5E1',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 16,
-    gap: 10,
-  },
-  riceMound: {
-    width: 96,
-    height: 76,
-    borderRadius: 42,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  riceHighlight: {
-    width: 48,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-  },
-  thaliBowls: {
-    flexDirection: 'row',
-    gap: 14,
-  },
-  katori: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#E2E8F0',
-    padding: 5,
-  },
-  dalFill: {
-    flex: 1,
-    borderRadius: 25,
-    backgroundColor: '#F59E0B',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  garnishDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#15803D',
-  },
-  vegFill: {
-    flex: 1,
-    borderRadius: 25,
-    backgroundColor: '#15803D',
-    position: 'relative',
-  },
-  vegBit: {
-    position: 'absolute',
-    width: 10,
-    height: 10,
-    borderRadius: 5,
   },
   clearButton: {
     position: 'absolute',
@@ -327,16 +324,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 4,
   },
-  restorePill: {
-    marginTop: Spacing.two,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  restoreText: {
-    fontSize: 13,
-    fontWeight: '700',
+  emptySub: {
+    textAlign: 'center',
   },
   sourceRow: {
     flexDirection: 'row',
@@ -344,31 +333,75 @@ const styles = StyleSheet.create({
   },
   sourceButton: {
     flex: 1,
-    minHeight: 62,
+    minHeight: 48,
+    borderRadius: 999,
+    borderWidth: 1.5,
     paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: Spacing.two,
   },
-  sourceIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   sourceLabel: {
     fontSize: 15,
     fontWeight: '700',
+  },
+  textSection: {
+    gap: Spacing.two,
+  },
+  sectionDividerLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  descriptionCard: {
+    padding: Spacing.three,
+    gap: Spacing.two,
+  },
+  descriptionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+  },
+  pencilBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  descriptionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  descriptionInput: {
+    minHeight: 72,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    textAlignVertical: 'top',
+  },
+  errorBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: Spacing.three,
   },
   footer: {
     paddingHorizontal: Spacing.three,
     paddingTop: Spacing.two,
     paddingBottom: Spacing.three,
   },
+  ctaButton: {
+    minHeight: Controls.height,
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: Spacing.four,
+  },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.72,
   },
 });

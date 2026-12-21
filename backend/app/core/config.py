@@ -9,9 +9,10 @@ class Settings(BaseSettings):
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
     supabase_health_bucket: str = "health-records"
+    supabase_food_bucket: str = "food-logs"
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
     cors_origins: str = "*"
