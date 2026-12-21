@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { Button } from '@/components/button';
+import { DocumentStatus } from '@/components/documents/ui';
 import { formatFamilyDate } from '@/components/family/data';
 import { useFamily } from '@/components/family/store';
 import { CalendarModal, FamilyCard, FamilyDateRow, FamilyHero, FamilyScreen, FamilyTextField } from '@/components/family/ui';
@@ -12,7 +13,7 @@ import { useTheme } from '@/hooks/use-theme';
 
 export default function FamilyDatesScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { getMember, datesForMember, addDate } = useFamily();
+  const { getMember, datesForMember, addDate, remoteLoading, remoteError, refresh } = useFamily();
   const theme = useTheme();
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState('');
@@ -22,7 +23,7 @@ export default function FamilyDatesScreen() {
   const [dateError, setDateError] = useState('');
   const [savedMessage, setSavedMessage] = useState('');
   const member = getMember(id);
-  if (!member) return <FamilyScreen back><ThemedText style={Typography.heading}>Family member not found.</ThemedText></FamilyScreen>;
+  if (!member) return <FamilyScreen back><DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />{!remoteLoading && !remoteError && <ThemedText style={Typography.heading}>Family member not found.</ThemedText>}</FamilyScreen>;
   const dates = [...datesForMember(member.id)].sort((a, b) => a.date.localeCompare(b.date));
   function saveDate() {
     setTitleError(title.trim() ? '' : 'Enter a name for this date.');

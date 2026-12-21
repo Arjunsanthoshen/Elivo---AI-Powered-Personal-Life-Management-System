@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -18,11 +18,14 @@ import { Dialog } from '@/components/dashboard/controls';
 import { useProfile } from '@/components/profile/provider';
 import { usePreferences } from '@/components/dashboard/preferences';
 import { useVault } from '@/components/documents/vault';
+import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { formatDate } from '@/components/reminders/data';
 import { openFile } from '@/components/reminders/ui';
 import { avatars, calendar, documents, finance, goals, modules } from '@/constants/dashboard';
 import { Spacing, Typography } from '@/constants/theme';
 import { useAppearance, useTheme } from '@/hooks/use-theme';
+
+type ActivityItem = Omit<ComponentProps<typeof ActivityRow>, 'first'> & { key: string };
 
 export default function DashboardScreen() {
   const theme = useTheme();
@@ -33,7 +36,7 @@ export default function DashboardScreen() {
   const { profile } = useProfile();
   const name = profile.data?.name || 'Elivo';
   const { enabled } = prefs;
-  const { files } = useVault();
+  const { files, loading: vaultLoading, error: vaultError } = useVault();
   const { items, deadlines } = useReminders();
   const [notice, setNotice] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -53,7 +56,7 @@ export default function DashboardScreen() {
   };
   const totals = [
     ...(enabled.Documents
-      ? [{ label: 'Documents', value: String(files.length), icon: documents }]
+      ? [{ label: 'Documents', value: vaultLoading || vaultError ? '—' : String(files.length), icon: documents }]
       : []),
     {
       label: 'Reminders',
@@ -90,8 +93,8 @@ export default function DashboardScreen() {
           matches(
             file.name,
             file.category,
-            ...Object.values(file.details ?? {}),
-            ...file.sections.flat(),
+            file.mime_type,
+            file.processing_status,
           ),
         )
         .map((file) => ({
@@ -99,10 +102,9 @@ export default function DashboardScreen() {
           label: query ? file.name : 'Added “' + file.name + '”',
           time: query
             ? file.category + ' • ' + file.size
-            : file.id.startsWith('upload-')
-              ? 'This session'
-              : 'Document Vault',
+            : new Date(file.uploaded_at).toLocaleDateString(),
           icon: documents,
+          leading: <FileTypeIcon mimeType={file.mime_type} name={file.name} storagePath={file.storage_path} size={44} />,
           onPress: () => openFile(file.id),
         }))
     : [];
@@ -135,7 +137,7 @@ export default function DashboardScreen() {
           },
         ]
       : [];
-  const activity = query
+  const activity: ActivityItem[] = query
     ? [...fileRows, ...reminderRows, ...expense]
     : [
         ...fileRows.slice(0, 1),
@@ -243,6 +245,7 @@ export default function DashboardScreen() {
                     key={item.key}
                     label={item.label}
                     icon={item.icon}
+                    leading={item.leading}
                     time={item.time}
                     first={index === 0}
                     onPress={item.onPress}

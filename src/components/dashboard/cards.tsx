@@ -68,7 +68,7 @@ export function ActivityList({ children }: { children: ReactNode }) {
   return <View style={surface}>{children}</View>;
 }
 
-export function ActivityRow({ label, icon, time, onPress, first }: Item & Action & { time: string; first: boolean }) {
+export function ActivityRow({ label, icon, time, onPress, first, leading }: Item & Action & { time: string; first: boolean; leading?: ReactNode }) {
   const theme = useTheme();
   return (
     <Pressable
@@ -79,9 +79,9 @@ export function ActivityRow({ label, icon, time, onPress, first }: Item & Action
         !first && { borderTopWidth: 1, borderColor: theme.divider },
         pressed && styles.pressed,
       ]}>
-      <View style={[styles.tile, { backgroundColor: theme.tile }]}>
+      {leading ?? <View style={[styles.tile, { backgroundColor: theme.tile }]}>
         <Image source={icon} style={styles.activityIcon} />
-      </View>
+      </View>}
       <View style={styles.details}>
         <ThemedText style={styles.title}>{label}</ThemedText>
         <ThemedText themeColor="textSecondary" style={Typography.compact}>{time}</ThemedText>

@@ -8,6 +8,8 @@ import { Dialog, Glyph, Heading, Row } from '@/components/dashboard/controls';
 import { Logout } from '@/components/dashboard/logout';
 import { usePreferences } from '@/components/dashboard/preferences';
 import { FormInput } from '@/components/form-input';
+import { formatSize } from '@/components/documents/data';
+import { useVault } from '@/components/documents/vault';
 import { validate } from '@/components/profile/fields';
 import { useProfile } from '@/components/profile/provider';
 import { ProfileStatus } from '@/components/profile/ui';
@@ -25,12 +27,14 @@ const actions = [
   ['Data & Storage', 'Review your data and storage space.', 'externaldrive', 'database'],
   ['Logout', 'Sign out of your Elivo account.', 'rectangle.portrait.and.arrow.right', 'logout'],
 ] as const;
-const usage = '4.2 GB of 15 GB used';
 type Panel = (typeof actions)[number][0] | 'Choose Avatar';
 export default function Account() {
   const [panel, setPanel] = useState<Panel>();
   const { prefs, save, error } = usePreferences();
   const { profile, email, retry } = useProfile();
+  const { files, loading: vaultLoading, error: vaultError, refresh: refreshVault } = useVault();
+  const size = files.reduce((sum, file) => sum + (file.file_size_bytes ?? 0), 0);
+  const usage = vaultLoading ? 'Loading documents…' : vaultError ? 'Document storage unavailable' : `${formatSize(size)} · ${files.length} documents`;
   const card = useCardStyle();
   const theme = useTheme();
   const close = () => setPanel(undefined);
@@ -125,20 +129,8 @@ export default function Account() {
         <Glyph ios="icloud" icon="cloud" size={36} color={theme.info} />
         <View style={{ flex: 1, gap: 4 }}>
           <ThemedText type="smallBold">Storage Usage</ThemedText>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-            <ThemedText themeColor="textSecondary" style={Typography.caption}>
-              {usage}
-            </ThemedText>
-            <ThemedText type="smallBold">28%</ThemedText>
-          </View>
-          <View
-            accessibilityRole="progressbar"
-            accessibilityValue={{ min: 0, max: 100, now: 28 }}
-            style={{ height: 9, borderRadius: 6, backgroundColor: theme.divider }}>
-            <View
-              style={{ width: '28%', height: 9, borderRadius: 6, backgroundColor: theme.accent }}
-            />
-          </View>
+          <ThemedText themeColor="textSecondary" style={Typography.caption}>{usage}</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">Known document file sizes</ThemedText>
         </View>
       </Pressable>
       <View style={{ gap: 6 }}>
@@ -213,13 +205,11 @@ export default function Account() {
             )}
             {panel === 'Data & Storage' && (
               <>
-                <ThemedText type="smallBold">Sample storage • {usage}</ThemedText>
-                <ThemedText>
-                  Documents • 3 GB{'\n'}Images • 1 GB{'\n'}Other files • 0.2 GB
-                </ThemedText>
-                <ThemedText>
-                  Uploads and reminders reset on logout or reload. Hiding a module keeps its data.
-                </ThemedText>
+                <ThemedText type="smallBold">Document storage · {usage}</ThemedText>
+                {!!vaultError && <Button label="Retry" variant="outline" onPress={() => void refreshVault()} />}
+                {files.some(file => file.file_size_bytes == null) && <ThemedText themeColor="textSecondary" type="small">Some document file sizes are unavailable.</ThemedText>}
+                <Button label="Open Document Vault" variant="outline" onPress={() => { close(); router.push('/documents'); }} />
+                <ThemedText>Uploaded documents remain in your account when you sign out or reload. Session reminders reset.</ThemedText>
                 <ThemedText>
                   Clearing Elivo’s local app data removes device preferences. Your personal profile is stored in your Supabase account.
                 </ThemedText>

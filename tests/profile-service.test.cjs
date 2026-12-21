@@ -93,7 +93,7 @@ test('suggestions show actual pending own-document values only and never write a
     { id: '2', document_id: 'family', field_name: 'city', field_value: 'Other', normalized_value: null },
   ] }, { data: [{ id: 'self', title: 'Own document' }] }]);
   assert.deepEqual(await service.loadSuggestions(user.id), [{ id: '1', field: 'city', value: 'Pune', source: 'Own document' }]);
-  assert.equal(calls[0].url.searchParams.get('review_status'), 'eq.pending');
+  assert.equal(calls[0].url.searchParams.get('review_status'), 'in.(pending,verified)');
   assert.equal(calls[1].url.searchParams.get('family_profile_id'), 'is.null');
   for (const call of calls) {
     assert.equal(call.method, 'GET');

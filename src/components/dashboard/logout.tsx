@@ -8,8 +8,7 @@ export function Logout({ close }: { close: () => void }) {
   return (
     <Dialog title="Log out of Elivo?" close={close} cancel="Cancel">
       <ThemedText>
-        Your profile and preferences will stay on this device. Demo documents and reminders reset
-        when you log out.
+        Your uploaded documents and profile stay in your account. Device preferences are preserved. Session reminders reset when you log out.
       </ThemedText>
       {notice && <ThemedText accessibilityRole="alert" themeColor="error">{notice}</ThemedText>}
       <Button

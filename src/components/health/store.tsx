@@ -17,7 +17,8 @@ import {
 } from '@/components/health/data';
 import { supabase } from '@/lib/supabase';
 
-const HEALTH_BUCKET = 'health-records';
+import { signedDocumentUrl } from '@/components/documents/service';
+import { useVault } from '@/components/documents/vault';
 
 type HealthRecordsContextValue = {
   profiles: FamilyProfile[];
@@ -46,6 +47,7 @@ const HealthRecordsContext = createContext<HealthRecordsContextValue | null>(nul
 export function HealthRecordsProvider({ children }: PropsWithChildren) {
   const { session } = useSession();
   const userId = session?.user.id;
+  const { version } = useVault();
 
   const [profiles, setProfiles] = useState<FamilyProfile[]>([SELF_PROFILE]);
   const [activeProfileId, setActiveProfileId] = useState<string>(SELF_PROFILE.id);
@@ -92,6 +94,7 @@ export function HealthRecordsProvider({ children }: PropsWithChildren) {
             'id, owner_user_id, family_profile_id, title, document_type, storage_path, mime_type, file_size_bytes, processing_status, uploaded_at, updated_at',
           )
           .eq('owner_user_id', userId)
+          .or(`storage_path.like.${userId}/health/%,document_type.eq.Health`)
           .order('uploaded_at', { ascending: false });
 
         if (profileId === SELF_PROFILE.id) {
@@ -110,8 +113,8 @@ export function HealthRecordsProvider({ children }: PropsWithChildren) {
           title: String(row.title),
           document_type: String(row.document_type ?? 'health_report'),
           storage_path: String(row.storage_path ?? ''),
-          mime_type: String(row.mime_type ?? 'application/pdf'),
-          file_size_bytes: Number(row.file_size_bytes ?? 0),
+          mime_type: String(row.mime_type ?? ''),
+          file_size_bytes: row.file_size_bytes == null ? null : Number(row.file_size_bytes),
           processing_status:
             row.processing_status === 'processing' ||
             row.processing_status === 'completed' ||
@@ -182,7 +185,7 @@ export function HealthRecordsProvider({ children }: PropsWithChildren) {
     return () => {
       active = false;
     };
-  }, [activeProfileId, fetchRecordsForProfile]);
+  }, [activeProfileId, fetchRecordsForProfile, version]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -276,15 +279,9 @@ export function HealthRecordsProvider({ children }: PropsWithChildren) {
   }
 
   async function getSignedPreviewUrl(storagePath: string): Promise<string> {
-    if (!storagePath) throw new Error('No storage path recorded for this document.');
-    const { data, error: urlErr } = await supabase.storage
-      .from(HEALTH_BUCKET)
-      .createSignedUrl(storagePath, 300);
-
-    if (urlErr || !data?.signedUrl) {
-      throw new Error(urlErr?.message ?? 'Could not generate a preview link.');
-    }
-    return data.signedUrl;
+    const document = documents.find(item => item.storage_path === storagePath);
+    if (!document || !userId) throw new Error('Document unavailable.');
+    return signedDocumentUrl(userId, document.id);
   }
 
   return (

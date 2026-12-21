@@ -41,31 +41,6 @@ export type Reminder = {
 export function newReminder(day: number): Reminder {
   return { id: '', title: '', due: day, icon: 'date', timing: timings[1], notes: '', completed: false };
 }
-export function seed(day: number) {
-  const base = newReminder(day);
-  const deadlines: Reminder[] = [
-    {
-      ...base,
-      id: 'insurance',
-      title: 'Insurance Renewal',
-      icon: 'shield',
-      due: day + 14,
-      document: 'policy',
-      timing: timings[3],
-      notes: 'Renew the policy and update the coverage details.',
-    },
-    { ...base, id: 'tuition', title: 'Tuition Fee', icon: 'tuition', due: day + 30, document: 'fee' },
-    { ...base, id: 'lease', title: 'Lease Renewal', due: day + 121, document: 'lease' },
-  ];
-  const items: Reminder[] = [
-    deadlines[0],
-    deadlines[1],
-    { ...base, id: 'service', title: 'Vehicle Service', due: day + 70, icon: 'car' },
-    { ...base, id: 'credit', title: 'Credit Card Bill', due: day + 80, icon: 'card' },
-    { ...base, id: 'paid', title: 'Electricity Bill', due: day - 3, completed: true, icon: 'card' },
-  ];
-  return { deadlines, items };
-}
 export function groupReminders(items: Reminder[], completed: boolean, day: number) {
   const groups = new Map<string, Reminder[]>();
   const sorted = items.filter((item) => item.completed === completed).sort((a, b) => a.due - b.due);

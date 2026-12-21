@@ -1,7 +1,8 @@
 import { createContext, useContext, useState, type PropsWithChildren } from 'react';
-import { seed, today, type Reminder } from './data';
+import type { Reminder } from './data';
 
-type Store = ReturnType<typeof seed> & {
+type ReminderData = { items: Reminder[]; deadlines: Reminder[] };
+type Store = ReminderData & {
   completed: boolean;
   setCompleted: (value: boolean) => void;
   save: (item: Reminder) => void;
@@ -9,7 +10,7 @@ type Store = ReturnType<typeof seed> & {
 const ReminderContext = createContext<Store | null>(null);
 
 export function ReminderProvider({ children }: PropsWithChildren) {
-  const [data, setData] = useState(() => seed(today()));
+  const [data, setData] = useState<ReminderData>({ items: [], deadlines: [] });
   const [completed, setCompleted] = useState(false);
   function save(item: Reminder) {
     setData((previous) => {

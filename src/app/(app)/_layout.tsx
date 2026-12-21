@@ -16,7 +16,7 @@ export default function AppGroupLayout() {
     <ProfileProvider key={session.user.id} user={session.user}>
       <PreferencesProvider key={session.user.id}>
         <ReminderProvider>
-          <VaultProvider>
+          <VaultProvider key={session.user.id}>
             <FoodLogProvider>
               <AppStack />
             </FoodLogProvider>

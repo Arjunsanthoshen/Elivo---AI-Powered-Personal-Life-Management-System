@@ -4,6 +4,8 @@ import { Pressable, View } from 'react-native';
 import { SectionHeading } from '@/components/dashboard/cards';
 import { Row } from '@/components/dashboard/controls';
 import { usePreferences } from '@/components/dashboard/preferences';
+import { useVault } from '@/components/documents/vault';
+import { groupFor } from '@/components/documents/data';
 import { ModuleScreen, styles, Icon } from '@/components/module-screen';
 import { groups } from '@/components/profile/fields';
 import { useProfile } from '@/components/profile/provider';
@@ -17,6 +19,8 @@ import { useTheme } from '@/hooks/use-theme';
 export default function Profile() {
   const { prefs } = usePreferences();
   const { profile, education, email, retry } = useProfile();
+  const { files, loading: documentsLoading, error: documentsError } = useVault();
+  const hasPersonalDocuments = files.some(file => !file.family_profile_id && groupFor(file) === 'Personal');
   const theme = useTheme();
   const card = useCardStyle();
   const personal = profile.data;
@@ -69,7 +73,7 @@ export default function Profile() {
         <SectionHeading title="Source Documents" action="See All"
           onPress={() => router.push({ pathname: '/documents', params: { category: 'Personal' } })} />
         <View style={[card, { padding: 14 }]}>
-          <ThemedText themeColor="textSecondary">Review detected information to see available document sources.</ThemedText>
+          <ThemedText themeColor="textSecondary">{documentsLoading ? 'Loading your documents…' : documentsError ? 'Document sources are unavailable. Open the vault to retry.' : hasPersonalDocuments ? 'Review detected information to see available document sources.' : 'No personal documents yet.'}</ThemedText>
         </View>
       </View>
     </ModuleScreen>

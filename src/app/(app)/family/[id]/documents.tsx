@@ -1,33 +1,24 @@
-import { useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
 import { View } from 'react-native';
-
 import { useFamily } from '@/components/family/store';
-import { FamilyCard, FamilyHero, FamilyScreen, FamilyInfoCard, SimpleDetailModal } from '@/components/family/ui';
+import { FamilyHero, FamilyScreen } from '@/components/family/ui';
+import { DocumentStatus, FileRow } from '@/components/documents/ui';
+import { useVault } from '@/components/documents/vault';
 import { ThemedText } from '@/components/themed-text';
 import { Typography } from '@/constants/theme';
 
 export default function FamilyDocumentsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { getMember, documentsByMember } = useFamily();
-  const [selected, setSelected] = useState<{ title: string; detail: string } | null>(null);
+  const { getMember, documentsForMember, remoteLoading, remoteError, refresh } = useFamily();
+  const { loading, error, refresh: refreshVault } = useVault();
   const member = getMember(id);
-  if (!member) return <FamilyScreen back><ThemedText style={Typography.heading}>Family member not found.</ThemedText></FamilyScreen>;
-  const documents = documentsByMember[member.id] ?? [];
-  return (
-    <FamilyScreen back>
-      <FamilyHero title="Documents" subtitle={`${member.name}’s family documents`} icon="▤" />
-      {documents.length ? (
-        <FamilyCard>
-          {documents.map((document) => (
-            <FamilyInfoCard key={document.id} icon="▤" title={document.title} subtitle={document.subtitle} onPress={() => setSelected(document)} />
-          ))}
-        </FamilyCard>
-      ) : (
-        <View style={{ alignItems: 'center', padding: 24 }}><ThemedText themeColor="textSecondary">No family documents yet.</ThemedText></View>
-      )}
-      <ThemedText themeColor="textSecondary" style={{ ...Typography.caption, textAlign: 'center' }}>Sample entries for this family profile only.</ThemedText>
-      <SimpleDetailModal visible={!!selected} title={selected?.title ?? ''} detail={selected?.detail ?? ''} onClose={() => setSelected(null)} />
-    </FamilyScreen>
-  );
+  if (!member) return <FamilyScreen back><DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />{!remoteLoading && !remoteError && <ThemedText style={Typography.heading}>Family member not found.</ThemedText>}</FamilyScreen>;
+  const documents = documentsForMember(member.id);
+  return <FamilyScreen back>
+    <FamilyHero title="Documents" subtitle={`${member.name}’s family documents`} icon="▤" />
+    <DocumentStatus loading={loading} error={error} retry={() => void refreshVault()} />
+    {documents.length > 0 ? <View style={{ gap: 8 }}>
+      {documents.map(document => <FileRow key={document.id} file={document} onPress={() => router.push({ pathname: '/documents/viewer', params: { id: document.id } })} />)}
+    </View> : !loading && !error && <View style={{ alignItems: 'center', padding: 24 }}><ThemedText themeColor="textSecondary">No family documents yet.</ThemedText></View>}
+  </FamilyScreen>;
 }

@@ -1,10 +1,10 @@
 import { Image } from 'expo-image';
-import { type ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppHeader } from '@/components/app-header';
 import { ThemedText } from '@/components/themed-text';
-import { Spacing, Typography, type ThemeColor } from '@/constants/theme';
+import { Controls, Spacing, Typography, type ThemeColor } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 export const icons = {
@@ -94,44 +94,61 @@ export function Icon({
 export function ModuleScreen({
   menu = false,
   hero,
+  compactHero = false,
   children,
   footer,
+  floatingAction,
+  refreshing = false,
+  onRefresh,
 }: {
   menu?: boolean;
   hero?: keyof typeof heroes;
+  compactHero?: boolean;
   children: ReactNode;
   footer?: ReactNode;
+  floatingAction?: ReactNode;
+  refreshing?: boolean;
+  onRefresh?: () => void;
 }) {
   const theme = useTheme();
   const banner = hero && heroes[hero];
+  const [actionHeight, setActionHeight] = useState<number>(Controls.height);
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
+          refreshControl={onRefresh ? <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} colors={[theme.accent]} /> : undefined}
           contentContainerStyle={{ flexGrow: 1 }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag">
-          <View style={styles.page}>
+          <View style={[styles.page, !!floatingAction && { paddingBottom: actionHeight + Spacing.five + Spacing.three }]}>
             <AppHeader back={!menu && hero !== 'vault' && hero !== 'reminders'} />
             {banner && (
-              <View style={{ alignItems: 'center', gap: Spacing.one }}>
-                <Image source={banner[0]} contentFit="contain" style={{ width: '100%', height: 86 }} />
+              <View style={{ alignItems: compactHero ? 'flex-start' : 'center', gap: Spacing.one }}>
+                {!compactHero && <Image source={banner[0]} contentFit="contain" style={{ width: '100%', height: 86 }} />}
                 <ThemedText
                   accessibilityRole="header"
-                  style={[Typography.wordmark, { fontSize: 25, textAlign: 'center' }]}>
+                  style={[Typography.wordmark, { fontSize: 25, textAlign: compactHero ? 'left' : 'center' }]}>
                   {banner[1]}
                 </ThemedText>
-                <ThemedText
+                {!compactHero && <ThemedText
                   style={[Typography.caption, { textAlign: 'center' }]}
                   themeColor="textSecondary">
                   {banner[2]}
-                </ThemedText>
+                </ThemedText>}
               </View>
             )}
             {children}
-            <View style={{ marginTop: 'auto', paddingVertical: Spacing.two }}>{footer}</View>
+            {!floatingAction && <View style={{ marginTop: 'auto', paddingVertical: Spacing.two }}>{footer}</View>}
           </View>
         </ScrollView>
+        {!!floatingAction && (
+          <View pointerEvents="box-none" style={styles.floatingActionArea}>
+            <View onLayout={event => setActionHeight(event.nativeEvent.layout.height)} style={[styles.floatingAction, { shadowColor: theme.shadow, backgroundColor: theme.button }]}>
+              {floatingAction}
+            </View>
+          </View>
+        )}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -146,6 +163,22 @@ export const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
     paddingBottom: Spacing.two,
     gap: 14,
+  },
+  floatingActionArea: {
+    position: 'absolute',
+    bottom: Spacing.three,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+    alignItems: 'flex-end',
+    paddingHorizontal: Spacing.three,
+  },
+  floatingAction: {
+    borderRadius: 999,
+    elevation: 5,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 1,
+    shadowRadius: 8,
   },
   row: {
     flexDirection: 'row',
