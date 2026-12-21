@@ -16,8 +16,6 @@ export function SessionProvider({ children }: PropsWithChildren) {
   const [state, setState] = useState<State>();
   const [restoreError, setRestoreError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [profileError, setProfileError] = useState(false);
-  const userId = state?.recovering ? undefined : state?.session?.user.id;
 
   useEffect(() => {
     let active = true;
@@ -70,19 +68,6 @@ export function SessionProvider({ children }: PropsWithChildren) {
     };
   }, []);
 
-  useEffect(() => {
-    if (!userId) return;
-    let active = true;
-    // Insert only the known column. Conflict handling preserves all existing personal fields.
-    supabase.from('profiles').upsert(
-      { user_id: userId },
-      { onConflict: 'user_id', ignoreDuplicates: true },
-    ).then(({ error }) => {
-      if (active && error) setProfileError(true);
-    });
-    return () => { active = false; };
-  }, [userId]);
-
   async function finishRecovery() {
     await AsyncStorage.removeItem(recoveryKey);
     setState((previous) => previous && { ...previous, recovering: false });
@@ -107,13 +92,6 @@ export function SessionProvider({ children }: PropsWithChildren) {
   return (
     <SessionContext.Provider value={{ ...state, finishRecovery }}>
       {children}
-      {userId && profileError && (
-        <AuthDialog
-          title="Profile setup incomplete"
-          message="You’re signed in, but we couldn’t initialize your profile. We’ll try again next time you sign in."
-          onClose={() => setProfileError(false)}
-        />
-      )}
     </SessionContext.Provider>
   );
 }

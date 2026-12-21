@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router';
 
+import { ProfileProvider } from '@/components/profile/provider';
 import { useSession } from '@/auth/session';
 import { VaultProvider } from '@/components/documents/vault';
 import { FoodLogProvider } from '@/components/food/store';
@@ -10,16 +11,19 @@ export const unstable_settings = { anchor: 'dashboard' };
 
 export default function AppGroupLayout() {
   const { session } = useSession();
+  if (!session) return null;
   return (
-    <PreferencesProvider key={session?.user.id}>
-      <ReminderProvider>
-        <VaultProvider>
-          <FoodLogProvider>
-            <AppStack />
-          </FoodLogProvider>
-        </VaultProvider>
-      </ReminderProvider>
-    </PreferencesProvider>
+    <ProfileProvider key={session.user.id} user={session.user}>
+      <PreferencesProvider key={session.user.id}>
+        <ReminderProvider>
+          <VaultProvider>
+            <FoodLogProvider>
+              <AppStack />
+            </FoodLogProvider>
+          </VaultProvider>
+        </ReminderProvider>
+      </PreferencesProvider>
+    </ProfileProvider>
   );
 }
 

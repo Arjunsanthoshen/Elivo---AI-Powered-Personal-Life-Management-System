@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Glyph } from '@/components/dashboard/controls';
+import { useProfile } from '@/components/profile/provider';
 import { usePreferences } from '@/components/dashboard/preferences';
 import { ThemedText } from '@/components/themed-text';
 import { avatars } from '@/constants/dashboard';
@@ -47,6 +48,8 @@ type DrawerProps = {
 
 export function NavigationDrawer({ onClose, onHelp, onLogout }: DrawerProps) {
   const { prefs } = usePreferences();
+  const { profile } = useProfile();
+  const name = profile.data?.name || 'Elivo';
   const theme = useTheme();
   const pathname = usePathname();
   const width = Math.min(useWindowDimensions().width * 0.8, 360);
@@ -124,7 +127,7 @@ export function NavigationDrawer({ onClose, onHelp, onLogout }: DrawerProps) {
             showsVerticalScrollIndicator={false}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={prefs.name + ', View Profile'}
+              accessibilityLabel={name + ', View Profile'}
               onPress={() => select('/account')}
               style={({ pressed }) => [
                 styles.profile,
@@ -137,7 +140,7 @@ export function NavigationDrawer({ onClose, onHelp, onLogout }: DrawerProps) {
               />
               <View style={styles.container}>
                 <ThemedText numberOfLines={1} style={Typography.button}>
-                  {prefs.name}
+                  {name}
                 </ThemedText>
                 <ThemedText style={Typography.caption} themeColor="accent">
                   View Profile
