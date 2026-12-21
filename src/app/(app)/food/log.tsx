@@ -1,11 +1,27 @@
+import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app-header';
+import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
-import { DAILY_CALORIE_GOAL, foodDays, type LoggedMeal } from '@/components/food/data';
+import {
+  formatDayLabel,
+  formatTimeLabel,
+  shiftIsoDate,
+  type FoodLogEntry,
+} from '@/components/food/data';
 import { FoodIllustration } from '@/components/food/illustrations';
 import { ProgressRing } from '@/components/food/progress-ring';
 import { useFoodLog } from '@/components/food/store';
@@ -17,13 +33,65 @@ import { useTheme } from '@/hooks/use-theme';
 export default function FoodLogScreen() {
   const theme = useTheme();
   const card = useCardStyle();
-  const { dayIndex, setDayIndex, meals } = useFoodLog();
-  const [selectedMeal, setSelectedMeal] = useState<LoggedMeal | null>(null);
+  const {
+    selectedDate,
+    setSelectedDate,
+    logs,
+    dailyTotalCalories,
+    loadingLogs,
+    logsError,
+    refreshLogs,
+    dailyCalorieGoal,
+    setDailyCalorieGoal,
+    startNewCapture,
+    startEditingLog,
+    deleteLog,
+  } = useFoodLog();
 
-  const activeDay = foodDays[dayIndex] ?? foodDays[1];
-  const dayMeals = meals.filter((meal) => meal.dayKey === activeDay.key);
-  const dailyTotal = dayMeals.reduce((sum, meal) => sum + meal.calories, 0);
-  const progress = dailyTotal / DAILY_CALORIE_GOAL;
+  const [goalOpen, setGoalOpen] = useState(false);
+  const [goalDraft, setGoalDraft] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<FoodLogEntry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const progress = dailyCalorieGoal > 0 ? dailyTotalCalories / dailyCalorieGoal : 0;
+
+  function openGoalEditor() {
+    setGoalDraft(String(dailyCalorieGoal));
+    setGoalOpen(true);
+  }
+
+  async function saveGoal() {
+    const parsed = Number(goalDraft.trim());
+    if (Number.isFinite(parsed) && parsed >= 500) {
+      await setDailyCalorieGoal(parsed);
+    }
+    setGoalOpen(false);
+  }
+
+  function handleEditMeal(entry: FoodLogEntry) {
+    startEditingLog(entry);
+    router.push('/food/estimate');
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteLog(deleteTarget.id);
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete meal.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  function handleAddMeal() {
+    startNewCapture();
+    router.push('/food');
+  }
 
   const primaryGradient =
     Platform.OS === 'web'
@@ -51,31 +119,21 @@ export default function FoodLogScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Previous day"
-                disabled={dayIndex <= 0}
-                onPress={() => setDayIndex(Math.max(0, dayIndex - 1))}
-                style={({ pressed }) => [
-                  styles.dateArrow,
-                  dayIndex <= 0 && styles.disabled,
-                  pressed && styles.pressed,
-                ]}>
+                onPress={() => setSelectedDate(shiftIsoDate(selectedDate, -1))}
+                style={({ pressed }) => [styles.dateArrow, pressed && styles.pressed]}>
                 <Glyph ios="chevron.left" icon="chevron_left" size={20} color={theme.textSecondary} />
               </Pressable>
 
               <View style={styles.dateCenter}>
                 <Glyph ios="calendar" icon="calendar_today" size={18} color={theme.accent} />
-                <ThemedText style={styles.dateLabel}>{activeDay.label}</ThemedText>
+                <ThemedText style={styles.dateLabel}>{formatDayLabel(selectedDate)}</ThemedText>
               </View>
 
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Next day"
-                disabled={dayIndex >= foodDays.length - 1}
-                onPress={() => setDayIndex(Math.min(foodDays.length - 1, dayIndex + 1))}
-                style={({ pressed }) => [
-                  styles.dateArrow,
-                  dayIndex >= foodDays.length - 1 && styles.disabled,
-                  pressed && styles.pressed,
-                ]}>
+                onPress={() => setSelectedDate(shiftIsoDate(selectedDate, 1))}
+                style={({ pressed }) => [styles.dateArrow, pressed && styles.pressed]}>
                 <Glyph ios="chevron.right" icon="chevron_right" size={20} color={theme.textSecondary} />
               </Pressable>
             </View>
@@ -91,103 +149,144 @@ export default function FoodLogScreen() {
                   Daily Total
                 </ThemedText>
                 <ThemedText style={styles.goalTotal}>
-                  {dailyTotal.toLocaleString('en-US')} kcal
+                  {Math.round(dailyTotalCalories).toLocaleString('en-US')} kcal
                 </ThemedText>
-                <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                  of {DAILY_CALORIE_GOAL.toLocaleString('en-US')} kcal goal
-                </ThemedText>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit daily calorie goal (${dailyCalorieGoal} kcal)`}
+                  onPress={openGoalEditor}
+                  style={({ pressed }) => [styles.goalSubRow, pressed && styles.pressed]}>
+                  <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                    of {dailyCalorieGoal.toLocaleString('en-US')} kcal goal
+                  </ThemedText>
+                  <Glyph ios="pencil" icon="edit" size={14} color={theme.accent} />
+                </Pressable>
               </View>
             </View>
 
-            <View style={styles.timeline}>
-              {dayMeals.map((meal, index) => {
-                const isFirst = index === 0;
-                const isLast = index === dayMeals.length - 1;
-                const mealIcon =
-                  meal.type === 'Breakfast'
-                    ? ({ ios: 'sun.max.fill', android: 'wb_sunny' } as const)
-                    : ({ ios: 'fork.knife', android: 'restaurant' } as const);
+            {loadingLogs ? (
+              <View style={[card, styles.stateCard]}>
+                <ActivityIndicator color={theme.accent} />
+                <ThemedText themeColor="textSecondary" style={Typography.caption}>
+                  Loading food logs...
+                </ThemedText>
+              </View>
+            ) : logsError ? (
+              <View style={[card, styles.stateCard]}>
+                <ThemedText themeColor="error" style={Typography.body}>
+                  {logsError}
+                </ThemedText>
+                <Button label="Retry" variant="outline" onPress={() => void refreshLogs()} />
+              </View>
+            ) : (
+              <View style={styles.timeline}>
+                {logs.map((meal, index) => {
+                  const isFirst = index === 0;
+                  const isLast = index === logs.length - 1;
+                  const mealIcon =
+                    meal.meal_type === 'Breakfast'
+                      ? ({ ios: 'sun.max.fill', android: 'wb_sunny' } as const)
+                      : ({ ios: 'fork.knife', android: 'restaurant' } as const);
 
-                return (
-                  <View key={meal.id} style={styles.timelineRow}>
-                    <View style={styles.rail}>
-                      <View
-                        style={[
-                          styles.railLine,
-                          { backgroundColor: isFirst ? 'transparent' : theme.accent + '45' },
-                        ]}
-                      />
-                      <View
-                        style={[
-                          styles.node,
-                          { backgroundColor: theme.accent, borderColor: theme.tile },
-                        ]}
-                      />
-                      <View
-                        style={[
-                          styles.railLine,
-                          { backgroundColor: isLast ? 'transparent' : theme.accent + '45' },
-                        ]}
-                      />
+                  return (
+                    <View key={meal.id} style={styles.timelineRow}>
+                      <View style={styles.rail}>
+                        <View
+                          style={[
+                            styles.railLine,
+                            { backgroundColor: isFirst ? 'transparent' : theme.accent + '45' },
+                          ]}
+                        />
+                        <View
+                          style={[
+                            styles.node,
+                            { backgroundColor: theme.accent, borderColor: theme.tile },
+                          ]}
+                        />
+                        <View
+                          style={[
+                            styles.railLine,
+                            { backgroundColor: isLast ? 'transparent' : theme.accent + '45' },
+                          ]}
+                        />
+                      </View>
+
+                      <View style={[card, styles.mealCard]}>
+                        <View style={styles.mealTop}>
+                          <View style={styles.mealTitleWrap}>
+                            <Glyph
+                              ios={mealIcon.ios}
+                              icon={mealIcon.android}
+                              size={18}
+                              color={theme.accent}
+                            />
+                            <ThemedText style={styles.mealType}>{meal.meal_type}</ThemedText>
+                            <ThemedText themeColor="textSecondary" style={Typography.compact}>
+                              • {formatTimeLabel(meal.logged_at)}
+                            </ThemedText>
+                          </View>
+                          <View style={styles.cardActions}>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Edit ${meal.meal_type}`}
+                              hitSlop={6}
+                              onPress={() => handleEditMeal(meal)}
+                              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
+                              <Glyph ios="pencil" icon="edit" size={16} color={theme.accent} />
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Delete ${meal.meal_type}`}
+                              hitSlop={6}
+                              onPress={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(meal);
+                              }}
+                              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}>
+                              <Glyph ios="trash" icon="delete" size={16} color={theme.error} />
+                            </Pressable>
+                          </View>
+                        </View>
+
+                        <View style={styles.mealBottom}>
+                          {meal.image_storage_path && meal.signed_url && (
+                            <Image
+                              source={{ uri: meal.signed_url }}
+                              contentFit="cover"
+                              style={styles.miniThumbImg}
+                            />
+                          )}
+                          <ThemedText
+                            themeColor="textSecondary"
+                            numberOfLines={2}
+                            style={styles.mealSummary}>
+                            {meal.food_description}
+                          </ThemedText>
+                          <ThemedText style={styles.mealKcal}>
+                            {Math.round(meal.effective_calories)} kcal
+                          </ThemedText>
+                        </View>
+                      </View>
                     </View>
+                  );
+                })}
 
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`${meal.type}, ${meal.summary}, ${meal.calories} kcal`}
-                      onPress={() => setSelectedMeal(meal)}
-                      style={({ pressed }) => [card, styles.mealCard, pressed && styles.pressed]}>
-                      <View style={styles.mealTop}>
-                        <View style={styles.mealTitleWrap}>
-                          <Glyph
-                            ios={mealIcon.ios}
-                            icon={mealIcon.android}
-                            size={18}
-                            color={theme.accent}
-                          />
-                          <ThemedText style={styles.mealType}>{meal.type}</ThemedText>
-                        </View>
-                        <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                          {meal.time}
-                        </ThemedText>
-                      </View>
-
-                      <View style={styles.mealBottom}>
-                        <ThemedText
-                          themeColor="textSecondary"
-                          numberOfLines={1}
-                          style={styles.mealSummary}>
-                          {meal.summary}
-                        </ThemedText>
-                        <View style={styles.mealRight}>
-                          <ThemedText style={styles.mealKcal}>{meal.calories} kcal</ThemedText>
-                          <Glyph
-                            ios="chevron.right"
-                            icon="chevron_right"
-                            size={16}
-                            color={theme.textSecondary}
-                          />
-                        </View>
-                      </View>
-                    </Pressable>
+                {logs.length === 0 && (
+                  <View style={[card, styles.stateCard]}>
+                    <ThemedText themeColor="textSecondary" style={Typography.body}>
+                      No meals logged for this day yet.
+                    </ThemedText>
                   </View>
-                );
-              })}
-
-              {dayMeals.length === 0 && (
-                <View style={[card, styles.emptyCard]}>
-                  <ThemedText themeColor="textSecondary" style={Typography.body}>
-                    No meals logged for this day yet.
-                  </ThemedText>
-                </View>
-              )}
-            </View>
+                )}
+              </View>
+            )}
           </View>
         </ScrollView>
 
         <View style={[styles.footer, { backgroundColor: theme.background }]}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => router.push('/food')}
+            onPress={handleAddMeal}
             style={({ pressed }) => [
               styles.ctaButton,
               { backgroundColor: theme.button },
@@ -200,24 +299,44 @@ export default function FoodLogScreen() {
         </View>
       </View>
 
-      {selectedMeal && (
-        <Dialog
-          title={`${selectedMeal.type} • ${selectedMeal.time}`}
-          cancel="Close"
-          close={() => setSelectedMeal(null)}>
-          <View style={[styles.detailBox, { backgroundColor: theme.summary, borderColor: theme.divider }]}>
-            {selectedMeal.items.map((item) => (
-              <View key={item.name} style={styles.detailRow}>
-                <View style={{ flex: 1 }}>
-                  <ThemedText style={styles.detailName}>{item.name}</ThemedText>
-                  <ThemedText themeColor="textSecondary" style={Typography.compact}>
-                    {item.portion}
-                  </ThemedText>
-                </View>
-                <ThemedText style={styles.detailName}>{item.calories} kcal</ThemedText>
-              </View>
-            ))}
-          </View>
+      {goalOpen && (
+        <Dialog title="Daily Calorie Goal" cancel="Cancel" close={() => setGoalOpen(false)}>
+          <TextInput
+            value={goalDraft}
+            onChangeText={setGoalDraft}
+            keyboardType="number-pad"
+            placeholder="e.g. 1800"
+            placeholderTextColor={theme.placeholder}
+            autoFocus
+            style={[
+              styles.modalInput,
+              {
+                backgroundColor: theme.input,
+                borderColor: theme.inputBorder,
+                color: theme.text,
+              },
+            ]}
+          />
+          <Button label="Update Goal" onPress={() => void saveGoal()} />
+        </Dialog>
+      )}
+
+      {deleteTarget && (
+        <Dialog title="Delete Meal?" cancel="Cancel" close={() => setDeleteTarget(null)}>
+          <ThemedText themeColor="textSecondary" style={Typography.caption}>
+            Remove {deleteTarget.meal_type} ({deleteTarget.food_description}) from{' '}
+            {formatDayLabel(selectedDate)}?
+          </ThemedText>
+          {deleteError && (
+            <ThemedText themeColor="error" style={Typography.caption}>
+              {deleteError}
+            </ThemedText>
+          )}
+          <Button
+            label={deleting ? 'Deleting...' : 'Delete Meal'}
+            onPress={() => void confirmDelete()}
+            disabled={deleting}
+          />
         </Dialog>
       )}
     </SafeAreaView>
@@ -292,6 +411,12 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '800',
   },
+  goalSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+  },
   timeline: {
     gap: 0,
   },
@@ -324,38 +449,48 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: Spacing.two,
   },
   mealTitleWrap: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   mealType: {
     fontSize: 16,
     fontWeight: '700',
   },
+  cardActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  iconBtn: {
+    padding: 4,
+  },
   mealBottom: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: Spacing.two,
+  },
+  miniThumbImg: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
   },
   mealSummary: {
     flex: 1,
     fontSize: 14,
   },
-  mealRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
   mealKcal: {
     fontSize: 15,
     fontWeight: '700',
   },
-  emptyCard: {
+  stateCard: {
     padding: Spacing.four,
     alignItems: 'center',
+    gap: Spacing.two,
   },
   footer: {
     paddingHorizontal: Spacing.three,
@@ -371,23 +506,12 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: Spacing.four,
   },
-  detailBox: {
-    padding: Spacing.three,
+  modalInput: {
+    minHeight: 44,
     borderRadius: 12,
     borderWidth: 1,
-    gap: Spacing.two,
-  },
-  detailRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.two,
-  },
-  detailName: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  disabled: {
-    opacity: 0.35,
+    paddingHorizontal: 12,
+    fontSize: 15,
   },
   pressed: {
     opacity: 0.78,
