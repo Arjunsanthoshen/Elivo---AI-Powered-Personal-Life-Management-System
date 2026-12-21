@@ -1,213 +1,96 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Keyboard, Pressable, View } from 'react-native';
+import { Keyboard, View } from 'react-native';
 import { Button } from '@/components/button';
-import { Dialog, Glyph, Row } from '@/components/dashboard/controls';
-import { usePreferences } from '@/components/dashboard/preferences';
-import { ModuleScreen, styles } from '@/components/module-screen';
-import { groups, labels, suggestions, validate, type Field } from '@/components/profile/fields';
-import { FieldInput, ProfileHeading } from '@/components/profile/ui';
-import { openFile } from '@/components/reminders/ui';
+import { Dialog } from '@/components/dashboard/controls';
+import { ModuleScreen } from '@/components/module-screen';
+import { groups, validate, type Field } from '@/components/profile/fields';
+import { useProfile } from '@/components/profile/provider';
+import { type EducationValues, type ProfilePatch } from '@/components/profile/service';
+import { DetectedReview } from '@/components/profile/detected-review';
+import { FieldInput, ProfileHeading, ProfileStatus } from '@/components/profile/ui';
 import { ThemedText } from '@/components/themed-text';
-import { Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
-import { useTheme } from '@/hooks/use-theme';
 
 export default function EditInformation() {
-  const { group } = useLocalSearchParams<{ group?: string }>();
-  const fields: readonly Field[] =
-    group === 'contact' || group === 'personal' || group === 'education'
-      ? groups[group]
-      : groups.detected;
-  const { prefs, save } = usePreferences();
+  const { group, itemId } = useLocalSearchParams<{ group?: string; itemId?: string }>();
+  const { profile, education, retry } = useProfile();
+  if (group !== 'personal' && group !== 'contact' && group !== 'education') return <DetectedReview />;
+  const resource = group === 'education' ? education : profile;
+  if (!resource.data) return (
+    <ModuleScreen>
+      <ProfileHeading />
+      <ProfileStatus {...resource} retry={retry} />
+    </ModuleScreen>
+  );
+  const entry = group === 'education' && itemId ? education.data?.find((item) => item.id === itemId) : undefined;
+  if (group === 'education' && itemId && !entry) return (
+    <ModuleScreen>
+      <ProfileHeading />
+      <ThemedText themeColor="error">This education entry is unavailable.</ThemedText>
+    </ModuleScreen>
+  );
+  const initial = group === 'education'
+    ? { degree: entry?.value ?? '', institution: entry?.organization ?? '', graduationDate: entry?.end_date ?? '' }
+    : profile.data!;
+  return <Editor key={`${group}:${itemId ?? ''}`} group={group} initial={initial} itemId={itemId} />;
+}
+
+function Editor({ group, initial, itemId }: {
+  group: keyof typeof groups;
+  initial: Partial<Record<Field, string>>;
+  itemId?: string;
+}) {
+  const { email, save, saveEducation, saving } = useProfile();
   const card = useCardStyle();
+  const fields: readonly Field[] = groups[group];
   const [draft, setDraft] = useState<Partial<Record<Field, string>>>({});
   const [attempt, setAttempt] = useState(false);
-  const [status, setStatus] = useState<'saving' | 'saved' | 'error'>();
-  const value = (key: Field) => draft[key] ?? prefs[key];
+  const [status, setStatus] = useState<'saved' | 'error'>();
+  const value = (field: Field) => draft[field] ?? initial[field] ?? '';
+  const issue = (field: Field) => validate(field, value(field), field === 'degree' || (field === 'name' && field in draft));
+
   async function submit() {
     Keyboard.dismiss();
     setAttempt(true);
-    if (fields.some((key) => validate(key, value(key)))) return;
-    setStatus('saving');
-    const patch = Object.fromEntries(fields.map((key) => [key, value(key).trim()]));
-    setStatus((await save(patch)) ? 'saved' : 'error');
+    setStatus(undefined);
+    if (saving || fields.some(issue)) return;
+    const changes = Object.fromEntries(fields.filter((field) => field in draft && value(field) !== initial[field])
+      .map((field) => [field, value(field).trim()]));
+    const ok = group === 'education'
+      ? await saveEducation({ degree: value('degree'), institution: value('institution'), graduationDate: value('graduationDate') } satisfies EducationValues, itemId)
+      : await save(changes as ProfilePatch);
+    setStatus(ok ? 'saved' : 'error');
   }
+  const disabled = saving || status === 'saved';
   return (
-    <ModuleScreen
-      footer={<Button label="Save Changes" disabled={status === 'saving'} onPress={submit} />}>
+    <ModuleScreen footer={<Button label={saving ? 'Saving…' : 'Save Changes'} disabled={disabled} onPress={submit} />}>
       <ProfileHeading />
+      {group === 'contact' && (
+        <View style={[card, { padding: 12, gap: 6 }]}>
+          <FieldInput field="email" value={email} editable={false} change={() => {}} />
+          <ThemedText type="small" themeColor="textSecondary">Email is managed by your sign-in account.</ThemedText>
+        </View>
+      )}
       {fields.map((field) => (
         <View key={field} style={[card, { padding: 12, gap: 8 }]}>
-          <Editor
-            field={field}
-            value={value(field)}
-            error={attempt ? validate(field, value(field)) : undefined}
-            update={(text) => setDraft((prev) => ({ ...prev, [field]: text }))}
-          />
+          <FieldInput field={field} value={value(field)} editable={!disabled}
+            error={attempt ? issue(field) : undefined}
+            change={(text) => setDraft((prev) => ({ ...prev, [field]: text }))} />
         </View>
       ))}
-      {attempt && fields.some((key) => validate(key, value(key))) && (
-        <ThemedText themeColor="error" accessibilityRole="alert">
-          Check the highlighted fields before saving.
-        </ThemedText>
+      {attempt && fields.some(issue) && (
+        <ThemedText themeColor="error" accessibilityRole="alert">Check the highlighted fields before saving.</ThemedText>
       )}
       {status === 'error' && (
-        <ThemedText themeColor="error">
-          Changes apply only this session. Try saving again.
-        </ThemedText>
+        <ThemedText themeColor="error" accessibilityRole="alert">Couldn’t confirm your changes were saved. Check your connection and try again.</ThemedText>
       )}
       {status === 'saved' && (
-        <Dialog
-          title="Profile saved"
-          cancel="Done"
+        <Dialog title="Profile saved" cancel="Done"
           close={() => (router.canGoBack() ? router.back() : router.replace('/profile'))}>
           <ThemedText>Your Elivo profile is up to date.</ThemedText>
         </Dialog>
       )}
     </ModuleScreen>
-  );
-}
-
-function Editor({
-  field,
-  value,
-  error,
-  update,
-}: {
-  field: Field;
-  value: string;
-  error?: string;
-  update: (s: string) => void;
-}) {
-  const { prefs } = usePreferences();
-  const theme = useTheme();
-  const suggestion = field === 'city' || field === 'degree' ? suggestions[field] : undefined;
-  const [expanded, setExpanded] = useState(false);
-  const [decision, setDecision] = useState<'rejected' | 'accepted'>();
-  const [previous, setPrevious] = useState('');
-  function manual(text: string) {
-    if (decision === 'accepted') setDecision(undefined);
-    update(text);
-  }
-  return (
-    <>
-      <FieldInput field={field} value={value} change={manual} error={error}>
-        {suggestion && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={'Choose ' + labels[field]}
-            aria-expanded={expanded}
-            style={[styles.center, { width: 44, height: 44 }]}
-            onPress={() => {
-              Keyboard.dismiss();
-              setExpanded(!expanded);
-            }}>
-            <Glyph
-              ios={expanded ? 'chevron.up' : 'chevron.down'}
-              icon={expanded ? 'expand_less' : 'expand_more'}
-              color={theme.icon}
-              size={20}
-            />
-          </Pressable>
-        )}
-      </FieldInput>
-      {expanded &&
-        suggestion?.choices.map((choice) => (
-          <Row
-            key={choice}
-            title={choice}
-            divider
-            onPress={() => {
-              manual(choice);
-              setExpanded(false);
-            }}
-          />
-        ))}
-      {suggestion && prefs.suggestions && (
-        <View
-          style={{
-            paddingHorizontal: 10,
-            paddingTop: 8,
-            borderRadius: 10,
-            backgroundColor: theme.tile,
-          }}>
-          {decision !== 'rejected' && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Glyph ios="sparkles" icon="auto_awesome" size={20} />
-              <View style={{ flex: 1 }}>
-                <ThemedText style={Typography.caption}>
-                  Detected <ThemedText type="smallBold">{suggestion.value}</ThemedText>
-                </ThemedText>
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={5}
-                  onPress={() => openFile(suggestion.source.id)}>
-                  <ThemedText
-                    themeColor="accent"
-                    style={[Typography.caption, { textDecorationLine: 'underline' }]}>
-                    Source · {suggestion.source.name}
-                  </ThemedText>
-                </Pressable>
-              </View>
-              {decision === 'accepted' && <Glyph ios="checkmark.circle.fill" icon="check_circle" />}
-            </View>
-          )}
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 14,
-              minHeight: 40,
-              justifyContent: 'flex-end',
-            }}>
-            {decision ? (
-              <>
-                <ThemedText style={[Typography.caption, { flex: 1 }]}>
-                  {decision === 'accepted' ? 'Accepted' : 'Suggestion rejected'}
-                </ThemedText>
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={6}
-                  onPress={() => {
-                    if (decision === 'accepted') update(previous);
-                    setDecision(undefined);
-                  }}>
-                  <ThemedText type="smallBold" themeColor="accent">
-                    Undo
-                  </ThemedText>
-                </Pressable>
-              </>
-            ) : (
-              <>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={'Reject ' + labels[field]}
-                  hitSlop={6}
-                  onPress={() => setDecision('rejected')}>
-                  <ThemedText type="small" themeColor="textSecondary">
-                    Reject
-                  </ThemedText>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={'Accept ' + labels[field]}
-                  hitSlop={6}
-                  onPress={() => {
-                    setPrevious(value);
-                    update(suggestion.value);
-                    setDecision('accepted');
-                    setExpanded(false);
-                  }}>
-                  <ThemedText type="smallBold" themeColor="accent">
-                    ✓ Accept
-                  </ThemedText>
-                </Pressable>
-              </>
-            )}
-          </View>
-        </View>
-      )}
-    </>
   );
 }

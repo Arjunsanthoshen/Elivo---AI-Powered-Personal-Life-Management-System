@@ -12,16 +12,7 @@ import { avatars, languages, modules } from '@/constants/dashboard';
 
 type ModuleName = (typeof modules)[number]['label'];
 const defaults = {
-  name: 'Sam Thomas',
-  email: 'sam@example.com',
-  birthDate: '1998-05-18',
-  gender: 'Male',
-  phone: '+91 98765 43210',
-  address: '12 Sample Lane',
-  city: 'Bengaluru',
-  degree: 'B.Tech in Computer Science',
-  institution: 'Example Institute of Technology',
-  year: '2020',
+  lifestyleStorageKey: '',
   avatar: 0,
   enabled: {
     Documents: true,
@@ -68,6 +59,8 @@ function restore(raw: string | null): Preferences {
   for (const { label } of modules) {
     if (typeof saved.enabled?.[label] === 'boolean') result.enabled[label] = saved.enabled[label];
   }
+  // Preserve the legacy lifestyle storage namespace without using the old email as profile data.
+  if (!result.lifestyleStorageKey && typeof saved.email === 'string') result.lifestyleStorageKey = saved.email;
   if (!avatars[result.avatar]) result.avatar = 0;
   if (!languages.includes(result.language)) result.language = languages[0];
   return result;
@@ -87,17 +80,12 @@ export function PreferencesProvider({ children }: PropsWithChildren) {
     AsyncStorage.getItem(key)
       .then((raw) => {
         const value = restore(raw);
-        const user = initialUser.current;
-        if (!raw && user) {
-          const name = user.user_metadata.full_name;
-          value.name = typeof name === 'string' && name.trim() ? name : user.email?.split('@')[0] || 'Elivo';
-          value.email = user.email ?? '';
-        }
+        value.lifestyleStorageKey ||= initialUser.current?.email ?? '';
         return value;
       })
       .catch(() => {
         if (active) setError(true);
-        return defaults;
+        return { ...defaults, lifestyleStorageKey: initialUser.current?.email ?? '' };
       })
       .then((value) => {
         if (active) {

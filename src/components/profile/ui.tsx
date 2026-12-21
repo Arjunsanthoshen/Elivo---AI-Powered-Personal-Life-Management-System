@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
 import { type ReactNode } from 'react';
-import { TextInput, View } from 'react-native';
+import { ActivityIndicator, TextInput, View } from 'react-native';
+import { Button } from '@/components/button';
 import { Glyph } from '@/components/dashboard/controls';
 import { styles } from '@/components/module-screen';
 import { ThemedText } from '@/components/themed-text';
@@ -14,11 +15,13 @@ const symbols = {
   degree: ['graduationcap', 'school'],
   phone: ['phone', 'call'],
   birthDate: ['calendar', 'calendar_month'],
-  gender: ['person', 'person'],
   address: ['house', 'home'],
   email: ['envelope', 'mail'],
   institution: ['building.columns', 'account_balance'],
-  year: ['calendar', 'calendar_month'],
+  graduationDate: ['calendar', 'calendar_month'],
+  state: ['mappin.and.ellipse', 'location_on'],
+  postalCode: ['mappin.and.ellipse', 'location_on'],
+  country: ['mappin.and.ellipse', 'location_on'],
   file: ['doc.text', 'description'],
 } as const;
 
@@ -43,7 +46,7 @@ export function Badge({ children }: { children: string }) {
   );
 }
 
-export function ProfileHeading({ autofill = false }: { autofill?: boolean }) {
+export function ProfileHeading({ autofill = false, detected = false }: { autofill?: boolean; detected?: boolean }) {
   const theme = useTheme();
   return (
     <View style={{ alignItems: 'center', gap: 4 }}>
@@ -119,12 +122,12 @@ export function ProfileHeading({ autofill = false }: { autofill?: boolean }) {
       <ThemedText
         accessibilityRole="header"
         style={[Typography.wordmark, { fontSize: 25, textAlign: 'center' }]}>
-        {autofill ? 'Form Autofill' : 'Edit Information'}
+        {autofill ? 'Form Autofill' : detected ? 'Detected Information' : 'Edit Information'}
       </ThemedText>
       <ThemedText style={[Typography.caption, { textAlign: 'center' }]} themeColor="textSecondary">
         {autofill
           ? 'Review suggested details and apply them to your form.'
-          : 'Update your details using sample information.'}
+          : detected ? 'Review detected values before updating your profile.' : 'Update your personal information.'}
       </ThemedText>
     </View>
   );
@@ -136,12 +139,14 @@ export function FieldInput({
   change,
   error,
   children,
+  editable = true,
 }: {
   field: Field;
   value: string;
   change: (text: string) => void;
   error?: string;
   children?: ReactNode;
+  editable?: boolean;
 }) {
   const theme = useTheme();
   const { scheme } = useAppearance();
@@ -151,7 +156,7 @@ export function FieldInput({
         <FieldIcon field={field} size={21} />
         <ThemedText style={styles.label}>
           {labels[field]}
-          {field === 'birthDate' ? ' (YYYY-MM-DD)' : ''}
+          {field === 'birthDate' || field === 'graduationDate' ? ' (YYYY-MM-DD)' : ''}
         </ThemedText>
       </View>
       <View
@@ -166,6 +171,7 @@ export function FieldInput({
         <TextInput
           accessibilityLabel={labels[field]}
           value={value}
+          editable={editable}
           onChangeText={change}
           autoComplete="off"
           keyboardAppearance={scheme}
@@ -176,11 +182,9 @@ export function FieldInput({
               ? 'email-address'
               : field === 'phone'
                 ? 'phone-pad'
-                : field === 'year'
-                  ? 'number-pad'
-                  : 'default'
+                : 'default'
           }
-          maxLength={field === 'name' ? 60 : field === 'year' ? 4 : 254}
+          maxLength={field === 'name' ? 60 : field === 'birthDate' || field === 'graduationDate' ? 10 : 254}
           style={[
             Typography.input,
             { flex: 1, minWidth: 0, minHeight: 44, paddingHorizontal: 12, color: theme.text },
@@ -193,6 +197,18 @@ export function FieldInput({
           {error}
         </ThemedText>
       )}
+    </View>
+  );
+}
+
+export function ProfileStatus({ loading, error, retry }: { loading: boolean; error?: string; retry: () => void }) {
+  const theme = useTheme();
+  if (loading) return <ActivityIndicator color={theme.accent} accessibilityLabel="Loading profile" />;
+  if (!error) return null;
+  return (
+    <View style={{ gap: 8 }}>
+      <ThemedText accessibilityRole="alert" themeColor="error">{error}</ThemedText>
+      <Button label="Retry" variant="outline" onPress={retry} />
     </View>
   );
 }

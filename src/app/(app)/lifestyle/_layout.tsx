@@ -6,7 +6,7 @@ import { LifestyleProvider } from '@/components/lifestyle/store';
 export default function LifestyleLayout() {
   const { prefs } = usePreferences();
   return (
-    <LifestyleProvider key={prefs.email} userKey={prefs.email}>
+    <LifestyleProvider key={prefs.lifestyleStorageKey} userKey={prefs.lifestyleStorageKey}>
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="index" />
         <Stack.Screen name="log" />

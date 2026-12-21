@@ -15,6 +15,7 @@ import {
 import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
 import { Dialog } from '@/components/dashboard/controls';
+import { useProfile } from '@/components/profile/provider';
 import { usePreferences } from '@/components/dashboard/preferences';
 import { useVault } from '@/components/documents/vault';
 import { formatDate } from '@/components/reminders/data';
@@ -29,6 +30,8 @@ export default function DashboardScreen() {
   const [search, setSearch] = useState('');
 
   const { prefs } = usePreferences();
+  const { profile } = useProfile();
+  const name = profile.data?.name || 'Elivo';
   const { enabled } = prefs;
   const { files } = useVault();
   const { items, deadlines } = useReminders();
@@ -164,7 +167,7 @@ export default function DashboardScreen() {
             </Pressable>
             <View style={styles.fill}>
               <ThemedText accessibilityRole="header" style={Typography.heading}>
-                Good {greeting}, {prefs.name.split(/\s+/)[0]}
+                Good {greeting}, {name.split(/\s+/)[0]}
               </ThemedText>
               <ThemedText themeColor="textSecondary" style={Typography.caption}>
                 Here’s your life at a glance.

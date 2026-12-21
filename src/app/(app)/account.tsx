@@ -3,12 +3,14 @@ import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { PasswordForm } from '@/auth/password-form';
-import { emailError } from '@/auth/validation';
 import { Button } from '@/components/button';
 import { Dialog, Glyph, Heading, Row } from '@/components/dashboard/controls';
 import { Logout } from '@/components/dashboard/logout';
 import { usePreferences } from '@/components/dashboard/preferences';
 import { FormInput } from '@/components/form-input';
+import { validate } from '@/components/profile/fields';
+import { useProfile } from '@/components/profile/provider';
+import { ProfileStatus } from '@/components/profile/ui';
 import { ModuleScreen } from '@/components/module-screen';
 import { ThemedText } from '@/components/themed-text';
 import { avatars } from '@/constants/dashboard';
@@ -28,6 +30,7 @@ type Panel = (typeof actions)[number][0] | 'Choose Avatar';
 export default function Account() {
   const [panel, setPanel] = useState<Panel>();
   const { prefs, save, error } = usePreferences();
+  const { profile, email, retry } = useProfile();
   const card = useCardStyle();
   const theme = useTheme();
   const close = () => setPanel(undefined);
@@ -101,11 +104,13 @@ export default function Account() {
             <Glyph ios="camera.fill" icon="photo_camera" size={17} color={theme.onButton} />
           </View>
         </Pressable>
-        <ThemedText style={[Typography.heading, { textAlign: 'center' }]}>{prefs.name}</ThemedText>
+        <ThemedText style={[Typography.heading, { textAlign: 'center' }]}>{profile.data?.name || 'My Account'}</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
-          {prefs.email}
+          {email}
         </ThemedText>
+        <ProfileStatus {...profile} retry={retry} />
         <Button
+          disabled={!profile.data}
           label="Edit Profile"
           variant="outline"
           icon={require('@/assets/images/documents/edit.png')}
@@ -216,8 +221,7 @@ export default function Account() {
                   Uploads and reminders reset on logout or reload. Hiding a module keeps its data.
                 </ThemedText>
                 <ThemedText>
-                  To remove saved preferences and profile details, clear Elivo’s local app data. No
-                  files are stored in the cloud.
+                  Clearing Elivo’s local app data removes device preferences. Your personal profile is stored in your Supabase account.
                 </ThemedText>
               </>
             )}
@@ -231,38 +235,41 @@ export default function Account() {
   );
 }
 function Profile({ close }: { close: () => void }) {
-  const { prefs, save } = usePreferences();
-  const [name, setName] = useState(prefs.name);
-  const [email, setEmail] = useState(prefs.email);
+  const { profile, email, save, saving, retry } = useProfile();
+  const [draft, setDraft] = useState<string>();
   const [attempt, setAttempt] = useState(false);
-  const issue = emailError(email);
+  const [failed, setFailed] = useState(false);
+  const name = draft ?? profile.data?.name ?? '';
+  const issue = validate('name', name, true);
   async function submit() {
     setAttempt(true);
-    if (name.trim() && !issue && (await save({ name: name.trim(), email: email.trim() }))) close();
+    setFailed(false);
+    if (saving || issue) return;
+    if (await save({ name: name.trim() })) close();
+    else setFailed(true);
   }
+  if (!profile.data) return <ProfileStatus {...profile} retry={retry} />;
   return (
     <>
-      <ThemedText type="small">
-        Changes stay on this device. Your login email stays the same.
-      </ThemedText>
       <FormInput
         label="Full name"
         icon={require('@/assets/images/auth/name.png')}
         autoCapitalize="words"
         maxLength={60}
         value={name}
-        onChangeText={setName}
-        error={attempt && !name.trim() ? 'Enter your full name.' : undefined}
-      />
-      <FormInput
-        label="Email"
-        icon={require('@/assets/images/icons/email.png')}
-        keyboardType="email-address"
-        value={email}
-        onChangeText={setEmail}
+        editable={!saving}
+        onChangeText={setDraft}
         error={attempt ? issue : undefined}
       />
-      <Button label="Save Changes" onPress={submit} />
+      <FormInput
+        label="Account email"
+        icon={require('@/assets/images/icons/email.png')}
+        value={email}
+        editable={false}
+      />
+      <ThemedText type="small" themeColor="textSecondary">Email is managed by your sign-in account.</ThemedText>
+      {failed && <ThemedText accessibilityRole="alert" themeColor="error">Couldn’t confirm your changes were saved. Check your connection and try again.</ThemedText>}
+      <Button label={saving ? 'Saving…' : 'Save Changes'} disabled={saving} onPress={submit} />
     </>
   );
 }

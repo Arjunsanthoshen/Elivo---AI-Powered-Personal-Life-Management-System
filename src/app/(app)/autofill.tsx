@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { Keyboard, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
-import { usePreferences } from '@/components/dashboard/preferences';
+import { useProfile } from '@/components/profile/provider';
 import { ModuleScreen, styles } from '@/components/module-screen';
 import { labels, validate } from '@/components/profile/fields';
-import { Badge, FieldIcon, FieldInput, ProfileHeading } from '@/components/profile/ui';
+import { Badge, FieldIcon, FieldInput, ProfileHeading, ProfileStatus } from '@/components/profile/ui';
 import { ThemedText } from '@/components/themed-text';
 import { Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -15,18 +15,19 @@ const fields = ['name', 'city', 'degree', 'phone'] as const;
 type Key = (typeof fields)[number];
 type FormEntry = { field: Key; value: string };
 export default function Autofill() {
-  const { prefs } = usePreferences();
+  const { profile, education, retry } = useProfile();
+  const values = { name: profile.data?.name ?? '', city: profile.data?.city ?? '', phone: profile.data?.phone ?? '', degree: education.data?.[0]?.value ?? '' };
   const theme = useTheme();
   const card = useCardStyle();
   const [checked, setChecked] = useState({ name: true, city: true, degree: true, phone: false });
-  const selected = fields.filter((field) => checked[field]);
+  const selected = fields.filter((field) => checked[field] && values[field]);
   const [review, setReview] = useState<FormEntry[]>();
   const [attempt, setAttempt] = useState(false);
   const [applied, setApplied] = useState(false);
   function confirm() {
     Keyboard.dismiss();
     setAttempt(true);
-    if (!review?.length || review.some(({ field, value }) => validate(field, value))) return;
+    if (!review?.length || review.some(({ field, value }) => validate(field, value, true))) return;
     setApplied(true);
   }
   return (
@@ -38,11 +39,13 @@ export default function Autofill() {
           onPress={() => {
             setApplied(false);
             setAttempt(false);
-            setReview(selected.map((field) => ({ field, value: prefs[field] })));
+            setReview(selected.map((field) => ({ field, value: values[field] })));
           }}
         />
       }>
       <ProfileHeading autofill />
+      <ProfileStatus {...profile} retry={retry} />
+      <ProfileStatus {...education} retry={retry} />
       <View style={{ gap: 4 }}>
         {fields.map((field) => {
           const optional = field === 'phone';
@@ -51,8 +54,9 @@ export default function Autofill() {
             <Pressable
               key={field}
               accessibilityRole="checkbox"
-              accessibilityLabel={title + (optional ? ' (Optional)' : '') + ', ' + prefs[field]}
-              aria-checked={checked[field]}
+              accessibilityLabel={title + (optional ? ' (Optional)' : '') + ', ' + values[field]}
+              aria-checked={checked[field] && !!values[field]}
+              disabled={!values[field]}
               onPress={() => setChecked((prev) => ({ ...prev, [field]: !prev[field] }))}
               style={[card, styles.row, { minHeight: 68, gap: 9, paddingHorizontal: 11 }]}>
               <View
@@ -63,11 +67,11 @@ export default function Autofill() {
                     height: 23,
                     borderRadius: 5,
                     borderWidth: 2,
-                    borderColor: checked[field] ? theme.button : theme.border,
-                    backgroundColor: checked[field] ? theme.button : theme.card,
+                    borderColor: checked[field] && values[field] ? theme.button : theme.border,
+                    backgroundColor: checked[field] && values[field] ? theme.button : theme.card,
                   },
                 ]}>
-                {checked[field] && (
+                {checked[field] && !!values[field] && (
                   <Glyph ios="checkmark" icon="check" color={theme.onButton} size={18} />
                 )}
               </View>
@@ -78,12 +82,12 @@ export default function Autofill() {
                   {optional ? ' (Optional)' : ''}
                 </ThemedText>
                 <ThemedText
-                  themeColor={checked[field] ? 'text' : 'textSecondary'}
+                  themeColor={checked[field] && values[field] ? 'text' : 'textSecondary'}
                   style={Typography.caption}>
-                  {prefs[field]}
+                  {values[field] || 'Not provided'}
                 </ThemedText>
               </View>
-              {!optional && <Badge>Suggested</Badge>}
+              {!optional && !!values[field] && <Badge>Suggested</Badge>}
             </Pressable>
           );
         })}

@@ -43,3 +43,8 @@ example
 # generated native folders
 /ios
 /android
+
+# Python generated files
+__pycache__/
+*.pyc
+.venv/
