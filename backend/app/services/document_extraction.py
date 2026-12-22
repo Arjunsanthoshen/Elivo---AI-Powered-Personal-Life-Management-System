@@ -1,0 +1,103 @@
+"""Owner-scoped document retrieval and extraction state transitions."""
+import json
+from dataclasses import asdict
+from uuid import UUID
+
+from storage3.exceptions import StorageApiError
+
+from app.core.config import get_settings
+from app.services.text_extraction import ExtractedPage, extract_pages
+
+
+class DocumentNotFound(Exception):
+    pass
+
+
+def owned_document(client, owner_user_id: str, document_id: str) -> dict:
+    rows = (client.table("documents").select("*")
+            .eq("id", document_id).eq("owner_user_id", owner_user_id)
+            .limit(1).execute().data or [])
+    if not rows or str(rows[0]["owner_user_id"]) != owner_user_id:
+        raise DocumentNotFound()
+    document = rows[0]
+    path = document.get("storage_path", "")
+    parts = path.split("/") if isinstance(path, str) else []
+    if (len(parts) < 2 or parts[0] != owner_user_id
+            or parts[1] == ".elivo-extraction"
+            or any(part in {"", ".", ".."} or chr(92) in part for part in parts)):
+        raise DocumentNotFound()
+    return document
+
+
+def is_health_document(document: dict) -> bool:
+    return (document["storage_path"].startswith(f'{document["owner_user_id"]}/health/')
+            or document.get("document_type") == "Health")
+
+
+def transition_status(client, document: dict, previous: str, target: str) -> bool:
+    """Compare-and-set prevents competing requests claiming the same document."""
+    result = (client.table("documents").update({"processing_status": target})
+              .eq("id", document["id"]).eq("owner_user_id", document["owner_user_id"])
+              .eq("storage_path", document["storage_path"])
+              .eq("processing_status", previous).execute())
+    return bool(result.data)
+
+
+def extract_owned_pages(client, document: dict) -> list[ExtractedPage]:
+    settings = get_settings()
+    size = document.get("file_size_bytes")
+    if size is not None and not 0 < size <= settings.max_upload_bytes:
+        raise ValueError("Document size is outside the extraction limit.")
+    file_bytes = client.storage.from_(settings.supabase_health_bucket).download(document["storage_path"])
+    if not 0 < len(file_bytes) <= settings.max_upload_bytes:
+        raise ValueError("Downloaded document size is outside the extraction limit.")
+    if size is not None and size != len(file_bytes):
+        raise ValueError("Downloaded document size differs from its metadata.")
+    pages = extract_pages(file_bytes, document["mime_type"].lower())
+    if not any(page.text.strip() for page in pages):
+        raise ValueError("No readable text was extracted.")
+    return pages
+
+
+def _artifact_path(document: dict) -> str:
+    owner = str(UUID(str(document["owner_user_id"])))
+    document_id = str(UUID(str(document["id"])))
+    return f"{owner}/.elivo-extraction/{document_id}.json"
+
+
+def save_extracted_pages(client, document: dict, pages: list[ExtractedPage]) -> None:
+    """Store a private, versioned extraction artifact until text-only DB rows are supported."""
+    path = _artifact_path(document)
+    if document["storage_path"] == path:
+        raise ValueError("An extraction artifact cannot be its own source.")
+    payload = {
+        "version": 1,
+        "document_id": str(document["id"]),
+        "source_path": document["storage_path"],
+        "mime_type": document["mime_type"],
+        "file_size_bytes": document.get("file_size_bytes"),
+        "pages": [asdict(page) for page in pages],
+    }
+    client.storage.from_(get_settings().supabase_health_bucket).upload(
+        path, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        file_options={"content-type": "application/json", "upsert": "true", "cache-control": "0"},
+    )
+
+
+def load_extracted_pages(client, document: dict) -> list[ExtractedPage] | None:
+    try:
+        data = client.storage.from_(get_settings().supabase_health_bucket).download(_artifact_path(document))
+    except StorageApiError as exc:
+        if str(exc.status) == "404" or exc.code in {"NoSuchKey", "ObjectNotFound"}:
+            return None
+        raise
+    payload = json.loads(data)
+    if (payload.get("version") != 1 or payload.get("document_id") != str(document["id"])
+            or payload.get("source_path") != document["storage_path"]
+            or payload.get("mime_type") != document["mime_type"]
+            or payload.get("file_size_bytes") != document.get("file_size_bytes")):
+        return None
+    pages = [ExtractedPage(**page) for page in payload["pages"]]
+    if not pages or not any(page.text.strip() for page in pages):
+        return None
+    return pages

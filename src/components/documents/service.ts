@@ -142,13 +142,24 @@ export async function deleteDocumentRow(userId: string, id: string, path: string
   if (!data.length && await getDocument(userId, id)) throw new Error('Document could not be deleted. Refresh and retry.');
 }
 // Never remove a file referenced by metadata, including duplicated paths and ambiguous commits.
-export async function removeUnreferencedObject(userId: string, path: string) {
+export async function removeUnreferencedObject(userId: string, path: string, documentId?: string) {
   checkPath(userId, path);
   const { data: session } = await supabase.auth.getSession();
   if (session.session?.user.id !== userId) throw new Error('Sign in to the owning account to finish cleanup.');
   const { data, error } = await supabase.from('documents').select('id').eq('owner_user_id', userId).eq('storage_path', path).limit(1);
   if (error) throw error;
+  // The extraction belongs to the document ID, even if multiple rows share
+  // the same original file. Preserve it until that exact row is gone.
+  if (documentId !== undefined) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(documentId)) throw new Error('Document recovery ID is invalid.');
+    const deleted = await getDocument(userId, documentId);
+    if (!deleted) await removeStorageObject(`${userId}/.elivo-extraction/${documentId.toLowerCase()}.json`);
+  }
   if (data.length) return;
+  await removeStorageObject(path);
+}
+
+async function removeStorageObject(path: string) {
   const removed = await bucket().remove([path]);
   if (removed.error) throw removed.error;
   const exists = await bucket().exists(path);

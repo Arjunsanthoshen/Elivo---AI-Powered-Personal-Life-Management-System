@@ -19,7 +19,7 @@ const VaultContext = createContext<VaultState | null>(null);
 export function VaultProvider({ children }: PropsWithChildren) {
   const { session } = useSession();
   const userId = session?.user.id ?? '';
-  const journal = useMemo(() => createRecoveryJournal(AsyncStorage, userId, path => removeUnreferencedObject(userId, path)), [userId]);
+  const journal = useMemo(() => createRecoveryJournal(AsyncStorage, userId, (path, documentId) => removeUnreferencedObject(userId, path, documentId)), [userId]);
   const [files, setFiles] = useState<VaultFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -88,10 +88,10 @@ export function VaultProvider({ children }: PropsWithChildren) {
       if (alive.current) { setBusy(false); setVersion(value => value + 1); void refresh(); }
     }
   }
-  async function finish(path: string, uncertain = false) {
+  async function finish(path: string, documentId: string, uncertain = false) {
     if (!alive.current) return false;
     try {
-      if (!uncertain) await journal.complete(path);
+      if (!uncertain) await journal.complete(path, documentId);
       return await settleJournal();
     } catch {
       setCleanupPending(true);
@@ -112,12 +112,12 @@ export function VaultProvider({ children }: PropsWithChildren) {
         if (alive.current) setFiles(current => current.map(item => item.id === id ? file : item));
       }),
       remove: file => mutate(async () => {
-        await journal.registerDeletion(file.storage_path);
+        await journal.registerDeletion(file.storage_path, file.id);
         try {
           await deleteDocumentRow(userId, file.id, file.storage_path);
           if (alive.current) setFiles(current => current.filter(item => item.id !== file.id));
-        } catch (err) { await finish(file.storage_path, err instanceof UnconfirmedDocumentOperation); throw err; }
-        return finish(file.storage_path);
+        } catch (err) { await finish(file.storage_path, file.id, err instanceof UnconfirmedDocumentOperation); throw err; }
+        return finish(file.storage_path, file.id);
       }),
     }}>
       {children}

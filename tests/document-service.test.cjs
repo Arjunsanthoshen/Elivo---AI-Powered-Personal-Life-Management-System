@@ -377,3 +377,38 @@ test('iOS download preserves existing files and web downloads verified bytes wit
   assert.deepEqual(operations, [['save', 'Test Title.pdf']]);
   assert.equal(Buffer.compare(Buffer.from(await savedBlob.arrayBuffer()), Buffer.from(pdf)), 0);
 });
+
+test('extraction cleanup removes only deleted ID JSON while retaining shared source', async () => {
+  const docId = '00000000-0000-4000-8000-000000000001';
+  const artifact = `${user}/.elivo-extraction/${docId}.json`;
+  const {service,storageCalls} = setup([ok([{id:'another-reference'}]),ok(null)], {
+    remove:[ok([])],exists:[{data:false,error:{code:'NoSuchKey'}}],
+  });
+  await service.removeUnreferencedObject(user,object,docId);
+  assert.deepEqual(storageCalls.map(c=>c.args[0]),[[artifact],artifact]);
+});
+
+test('failed or ambiguous metadata deletion preserves extraction and source', async () => {
+  const docId = '00000000-0000-4000-8000-000000000001';
+  const {service,storageCalls} = setup([ok([{id:docId}]),ok({...row,id:docId})]);
+  await service.removeUnreferencedObject(user,object,docId);
+  assert.deepEqual(storageCalls,[]);
+});
+
+test('recovery journal retries JSON deletion and retains distinct IDs sharing one source', async () => {
+  const a = '00000000-0000-4000-8000-000000000001', b = '00000000-0000-4000-8000-000000000002';
+  const store=memoryStorage(), visited=[];
+  let first=true;
+  const remove=async(path,documentId)=>{
+    visited.push([path,documentId]);
+    if(documentId===a && first){first=false;throw new Error('Network');}
+  };
+  const journal=createRecoveryJournal(store,user,remove);
+  await journal.registerDeletion(object,a);
+  await journal.registerDeletion(object,b);
+  await journal.complete(object,a);
+  await journal.complete(object,b);
+  assert.equal(await journal.recover(),false);
+  assert.equal(await createRecoveryJournal(store,user,remove).recover(),true);
+  assert.deepEqual(visited,[[object,a],[object,b],[object,a]]);
+});

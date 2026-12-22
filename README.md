@@ -65,3 +65,54 @@ PDF and supported image files up to 10 MB can be picked on-device. Images are pr
 Authenticated users require owner-scoped SELECT, INSERT, UPDATE and DELETE on `documents`, SELECT and UPDATE on `document_fields`, and SELECT, INSERT and DELETE in their own storage path. The existing schema cascades document deletion to `document_fields`, `document_chunks` and `health_measurements`; `reminders` and `profile_items` keep their records and clear their document references. The Vault displays owner-scoped metadata only when its private storage object exists and is nonempty. If uploading the file succeeds but saving its metadata fails, retry the same selected upload to verify the original bytes and complete the metadata write. The account-scoped cleanup journal tracks explicit deletions only. Retry pending deletion cleanup from the Vault; files with existing metadata references are retained.
 
 Run `node tests/document-service.test.cjs` for automated service and recovery tests. The explicitly opt-in live integration command `node tests/document-service.live.cjs` uses the existing backend configuration, creates disposable confirmed users and synthetic files, verifies authenticated storage and database access, and deletes only its own fixtures afterward. No extraction services are called.
+
+### Manually test document text extraction in Swagger
+
+1. Sign in to Elivo with a test account. Upload a synthetic PDF or PNG to Document Vault under **Personal**. The existing health workflow is separate.
+2. From the repository root, start the backend using its existing configuration.
+
+   ```bash
+   cd backend
+   ../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
+
+   If the virtual environment has yet to be created, install `backend/requirements.txt` first. PaddleOCR may download its models on the first scanned-document request.
+3. In another terminal, from the repository root, run the following to sign in via Supabase with the same test account, obtain its access token, and list its document IDs. The password is entered privately and the token is printed only to your terminal.
+
+   ```bash
+   cd backend
+   ../.venv/bin/python - <<'PY'
+   from getpass import getpass
+   from supabase import create_client
+   from app.core.config import get_settings
+
+   settings = get_settings()
+   client = create_client(settings.supabase_url, settings.supabase_anon_key)
+   session = client.auth.sign_in_with_password({
+       "email": input("Test account email: "),
+       "password": getpass("Password: "),
+   }).session
+   print("Access token:", session.access_token)
+   from app.core.supabase import get_user_client
+   rows = get_user_client(session.access_token).table("documents").select(
+       "id,title,processing_status"
+   ).eq("owner_user_id", str(session.user.id)).execute().data
+   for row in rows:
+       print(row)
+   PY
+   ```
+
+4. Open [Swagger UI](http://127.0.0.1:8000/docs), click **Authorize**, paste the access token alone into the HTTPBearer value field, click **Authorize**, then close the authentication dialog. Swagger supplies the `Bearer` prefix. Keep the access token private and obtain a new one if it expires.
+5. Under **Document Extraction**, expand `GET /api/documents/{document_id}/text`, click **Try it out**, enter the uploaded document UUID, and execute. Expect HTTP 200 with `processing_status: uploaded` and `pages: null`.
+6. Expand `POST /api/documents/{document_id}/extract`, click **Try it out**, enter the same UUID, and execute. A successful response has HTTP 200, `processing_status: completed`, and a `pages` array with 1-based `page_number`, `text` and `method`. During a long OCR request, a second authenticated request returns HTTP 202 with `processing_status: processing`.
+7. Run the GET endpoint again to retrieve the persisted pages. Repeating the POST on a completed document should return those same pages. The private JSON is stored at `<owner-id>/.elivo-extraction/<document-id>.json` in the documents bucket. An empty/unreadable document returns HTTP 422 and a `failed` status, and can be retried. Another account's UUID returns HTTP 404.
+8. Delete the synthetic upload in the Vault. Its cleanup journal removes the extracted JSON when the document row disappears and retains a shared original until its final metadata reference is deleted. Retry pending cleanup in the Vault if needed.
+
+The opt-in live extraction test uses disposable accounts and synthetic documents, calls the real Supabase service and authenticated FastAPI routes, and runs the same Vault deletion/recovery code. From the repository root:
+
+```bash
+cd backend
+ELIVO_LIVE_EXTRACTION_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_document_extraction.py
+```
+
+The test requires network access and the existing backend Supabase configuration. It cleans up its own fixtures.

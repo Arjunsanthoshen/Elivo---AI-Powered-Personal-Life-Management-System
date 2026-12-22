@@ -1,16 +1,15 @@
-import io
 import logging
-import tempfile
-from functools import lru_cache
 
-import pymupdf
 from google import genai
 from google.genai import types
-from paddleocr import PaddleOCR
 
 from app.core.config import get_settings
 from app.core.supabase import get_service_client
 from app.schemas.health import ExtractionPayload
+from app.services.text_extraction import extract_pages
+from app.services.document_extraction import (
+    owned_document, is_health_document, transition_status, extract_owned_pages, save_extracted_pages,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,52 +34,9 @@ Rules:
 - Output valid JSON only, with no markdown fences or extra commentary."""
 
 
-@lru_cache
-def _get_ocr() -> PaddleOCR:
-    return PaddleOCR(use_angle_cls=True, lang="en", show_log=False)
-
-
-def _run_paddle_ocr_on_image_bytes(image_bytes: bytes) -> str:
-    ocr = _get_ocr()
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp:
-        tmp.write(image_bytes)
-        tmp.flush()
-        result = ocr.ocr(tmp.name, cls=True)
-
-    lines: list[str] = []
-    for page in result or []:
-        for entry in page or []:
-            if len(entry) >= 2 and entry[1]:
-                text = str(entry[1][0]).strip()
-                if text:
-                    lines.append(text)
-    return "\n".join(lines)
-
-
 def extract_text_from_bytes(file_bytes: bytes, mime_type: str) -> str:
-    """Extract text via PyMuPDF for digital PDFs and PaddleOCR for scanned PDFs/images."""
-    if mime_type == "application/pdf":
-        doc = pymupdf.open(stream=file_bytes, filetype="pdf")
-        try:
-            digital_pages = [page.get_text("text").strip() for page in doc]
-            digital_text = "\n\n".join(page for page in digital_pages if page)
-            if len(digital_text.strip()) >= 30:
-                return digital_text
-
-            # Fallback to PaddleOCR for scanned PDFs
-            ocr_pages: list[str] = []
-            for page in doc:
-                pix = page.get_pixmap(dpi=200)
-                png_bytes = pix.tobytes("png")
-                page_text = _run_paddle_ocr_on_image_bytes(png_bytes)
-                if page_text:
-                    ocr_pages.append(page_text)
-            return "\n\n".join(ocr_pages)
-        finally:
-            doc.close()
-
-    # JPEG / PNG image path
-    return _run_paddle_ocr_on_image_bytes(io.BytesIO(file_bytes).getvalue())
+    """Existing health pipeline consumes the shared page-level extractor."""
+    return "\n\n".join(page.text for page in extract_pages(file_bytes, mime_type))
 
 
 def parse_measurements_with_gemini(extracted_text: str) -> ExtractionPayload:
@@ -116,19 +72,25 @@ def run_health_extraction(
     mime_type: str,
 ) -> None:
     """Background extraction pipeline: PyMuPDF/PaddleOCR -> Gemini -> health_measurements."""
-    settings = get_settings()
     service = get_service_client()
-
+    claimed = False
     try:
-        service.table("documents").update({"processing_status": "processing"}).eq(
-            "id", document_id
-        ).eq("owner_user_id", owner_user_id).execute()
-
-        file_bytes = service.storage.from_(settings.supabase_health_bucket).download(storage_path)
-        if not file_bytes:
-            raise ValueError("Downloaded file is empty.")
-
-        extracted_text = extract_text_from_bytes(file_bytes, mime_type)
+        document = owned_document(service, owner_user_id, document_id)
+        if (not is_health_document(document) or document["storage_path"] != storage_path
+                or document["mime_type"] != mime_type):
+            raise ValueError("Health document metadata changed.")
+        previous = document["processing_status"]
+        if previous not in {"uploaded", "failed"}:
+            return
+        claimed = transition_status(service, document, previous, "processing")
+        if not claimed:
+            return
+        pages = extract_owned_pages(service, document)
+        try:
+            save_extracted_pages(service, document, pages)
+        except Exception:
+            logger.exception("Could not persist page text for document_id=%s", document_id)
+        extracted_text = "\n\n".join(page.text for page in pages)
         payload = parse_measurements_with_gemini(extracted_text)
 
         if payload.measurements:
@@ -147,14 +109,11 @@ def run_health_extraction(
             ]
             service.table("health_measurements").insert(rows).execute()
 
-        service.table("documents").update({"processing_status": "completed"}).eq(
-            "id", document_id
-        ).eq("owner_user_id", owner_user_id).execute()
+        transition_status(service, document, "processing", "completed")
     except Exception:
         logger.exception("Health extraction failed for document_id=%s", document_id)
-        try:
-            service.table("documents").update({"processing_status": "failed"}).eq(
-                "id", document_id
-            ).eq("owner_user_id", owner_user_id).execute()
-        except Exception:
-            logger.exception("Failed to mark document_id=%s as failed", document_id)
+        if claimed:
+            try:
+                transition_status(service, document, "processing", "failed")
+            except Exception:
+                logger.exception("Failed to mark document_id=%s as failed", document_id)
