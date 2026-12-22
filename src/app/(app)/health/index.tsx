@@ -16,9 +16,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppHeader } from '@/components/app-header';
 import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
+import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import {
   computeOverallStatus,
-  documentIcon,
   formatRecordDate,
   primaryDocumentDate,
   type HealthDocument,
@@ -32,7 +32,9 @@ import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
 
 const STATUS_LABELS = {
+  uploaded: 'Status: Uploaded — awaiting extraction',
   verified: 'Status: Verified',
+  processed: 'Status: Processed — no verified values',
   pending: 'Status: Pending Review',
   processing: 'Status: Processing',
   failed: 'Status: Failed',
@@ -79,7 +81,7 @@ export default function HealthRecordsScreen() {
         const linked = measurements.filter((m) => m.source_document_id === doc.id);
         const rawDate = primaryDocumentDate(doc, linked);
         const { status } = computeOverallStatus(doc.processing_status, linked);
-        return { doc, rawDate, status };
+        return { doc, rawDate, status, dateLabel: linked.some(item => !!item.measured_on) ? 'Record date' : 'Uploaded' };
       })
       .sort((a, b) => new Date(b.rawDate).getTime() - new Date(a.rawDate).getTime());
   }, [documents, measurements, query]);
@@ -193,7 +195,7 @@ export default function HealthRecordsScreen() {
               <TextInput
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Search records (e.g., blood test, lipid panel)..."
+                placeholder="Search your health records..."
                 placeholderTextColor={theme.placeholder}
                 returnKeyType="search"
                 clearButtonMode="while-editing"
@@ -218,14 +220,13 @@ export default function HealthRecordsScreen() {
               </View>
             ) : (
               <View style={styles.list}>
-                {enrichedDocs.map(({ doc, rawDate, status }) => {
-                  const icon = documentIcon(doc.document_type);
+                {enrichedDocs.map(({ doc, rawDate, status, dateLabel }) => {
                   const statusColor =
                     status === 'verified'
                       ? theme.success
                       : status === 'failed'
                         ? theme.error
-                        : status === 'processing'
+                        : (status === 'processing' || status === 'processed')
                           ? theme.info
                           : theme.warning;
                   const statusBg = statusColor + '18';
@@ -234,19 +235,17 @@ export default function HealthRecordsScreen() {
                     <Pressable
                       key={doc.id}
                       accessibilityRole="button"
-                      accessibilityLabel={`${doc.title}, Record Date ${formatRecordDate(rawDate)}`}
+                      accessibilityLabel={`${doc.title}, ${dateLabel} ${formatRecordDate(rawDate)}`}
                       onPress={() => openDocument(doc)}
                       style={({ pressed }) => [card, styles.recordCard, pressed && styles.pressed]}>
-                      <View style={[styles.iconBadge, { backgroundColor: theme.tile }]}>
-                        <Glyph ios={icon.ios} icon={icon.android} size={22} color={theme.accent} />
-                      </View>
+                      <FileTypeIcon mimeType={doc.mime_type} name={doc.title} storagePath={doc.storage_path} />
 
                       <View style={styles.cardBody}>
                         <ThemedText style={Typography.heading}>{doc.title}</ThemedText>
                         <View style={styles.dateRow}>
                           <Icon name="calendar" size={13} color="textSecondary" />
                           <ThemedText themeColor="textSecondary" style={Typography.caption}>
-                            Record Date: {formatRecordDate(rawDate)}
+                            {dateLabel}: {formatRecordDate(rawDate)}
                           </ThemedText>
                         </View>
                         <View style={styles.pillRow}>
@@ -288,7 +287,7 @@ export default function HealthRecordsScreen() {
         <View style={[styles.footer, { backgroundColor: theme.background }]}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => router.push('/documents/upload')}
+            onPress={() => router.push({ pathname: '/documents/upload', params: { category: 'Health', ...(activeProfileId !== 'self' && { familyProfileId: activeProfileId }) } })}
             style={({ pressed }) => [
               styles.ctaButton,
               { backgroundColor: theme.button },
@@ -413,14 +412,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.three,
-  },
-  iconBadge: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'flex-start',
   },
   cardBody: {
     flex: 1,

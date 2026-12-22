@@ -3,7 +3,9 @@ import { Pressable, View } from 'react-native';
 import { ModuleScreen, styles } from '@/components/module-screen';
 import { formatDate } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
-import { fileById, openFile, PdfBadge } from '@/components/reminders/ui';
+import { useVault } from '@/components/documents/vault';
+import { openFile } from '@/components/reminders/ui';
+import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -11,12 +13,14 @@ import { useTheme } from '@/hooks/use-theme';
 
 export default function Deadlines() {
   const { deadlines, items } = useReminders();
+  const { files } = useVault();
+  const linked = deadlines.filter(deadline => files.some(file => file.id === deadline.document));
   const card = useCardStyle();
   const theme = useTheme();
   return (
     <ModuleScreen hero="deadlines">
-      {deadlines.map((deadline) => {
-        const file = fileById(deadline.document)!;
+      {linked.map((deadline) => {
+        const file = files.find(item => item.id === deadline.document)!;
         const reviewed = items.find((item) => item.id === deadline.id)?.reviewed;
         const color = reviewed ? theme.success : theme.warning;
         return (
@@ -25,7 +29,7 @@ export default function Deadlines() {
               accessibilityRole="button"
               onPress={() => openFile(file.id)}
               style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <PdfBadge />
+              <FileTypeIcon mimeType={file.mime_type} name={file.name} storagePath={file.storage_path} />
               <View style={{ flex: 1 }}>
                 <ThemedText style={styles.label}>{file.name}</ThemedText>
                 <ThemedText style={Typography.caption} themeColor="textSecondary">
@@ -83,7 +87,7 @@ export default function Deadlines() {
         );
       })}
       <ThemedText themeColor="textSecondary" style={Typography.caption}>
-        Sample dates only. No documents have been scanned.
+        {linked.length ? 'Review linked document dates.' : 'No detected deadlines linked to your documents yet.'}
       </ThemedText>
     </ModuleScreen>
   );

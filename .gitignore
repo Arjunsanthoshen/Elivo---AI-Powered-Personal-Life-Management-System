@@ -46,5 +46,5 @@ example
 
 # Python generated files
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/

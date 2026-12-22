@@ -1,4 +1,5 @@
 import type { AndroidSymbol, SFSymbol } from 'expo-symbols';
+import { formatSize } from '@/components/documents/data';
 
 export type SymbolIcon = {
   ios: SFSymbol;
@@ -7,7 +8,7 @@ export type SymbolIcon = {
 
 export type ReviewStatus = 'pending' | 'verified' | 'dismissed';
 export type ProcessingStatus = 'uploaded' | 'processing' | 'completed' | 'failed';
-export type OverallReportStatus = 'pending' | 'verified' | 'processing' | 'failed';
+export type OverallReportStatus = 'uploaded' | 'processed' | 'pending' | 'verified' | 'processing' | 'failed';
 
 export const NON_DIAGNOSTIC_DISCLAIMER =
   'For tracking and informational use only — not a medical diagnosis.';
@@ -34,7 +35,7 @@ export type HealthDocument = {
   document_type: string;
   storage_path: string;
   mime_type: string;
-  file_size_bytes: number;
+  file_size_bytes: number | null;
   processing_status: ProcessingStatus;
   uploaded_at: string;
   updated_at: string | null;
@@ -85,17 +86,8 @@ export function formatRecordDate(iso: string | null | undefined): string {
   });
 }
 
-export function formatFileSize(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 KB';
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-export function filenameFromPath(storagePath: string, fallbackTitle: string): string {
-  const part = storagePath.split('/').pop() ?? '';
-  // Strip leading "<uuid>-" prefix if present
-  const cleaned = part.replace(/^[0-9a-fA-F-]{36}-/, '');
-  return cleaned || `${fallbackTitle.replace(/\s+/g, '_')}.pdf`;
+export function formatFileSize(bytes: number | null): string {
+  return formatSize(bytes);
 }
 
 export function computeOverallStatus(
@@ -104,7 +96,7 @@ export function computeOverallStatus(
 ): { status: OverallReportStatus; pendingCount: number } {
   const pendingCount = measurements.filter((m) => m.review_status === 'pending').length;
   if (processingStatus === 'uploaded' || processingStatus === 'processing') {
-    return { status: 'processing', pendingCount };
+    return { status: processingStatus, pendingCount };
   }
   if (processingStatus === 'failed') {
     return { status: 'failed', pendingCount };
@@ -112,7 +104,7 @@ export function computeOverallStatus(
   if (pendingCount > 0) {
     return { status: 'pending', pendingCount };
   }
-  return { status: 'verified', pendingCount: 0 };
+  return { status: measurements.some(item => item.review_status === 'verified') ? 'verified' : 'processed', pendingCount: 0 };
 }
 
 export function primaryDocumentDate(
@@ -125,15 +117,6 @@ export function primaryDocumentDate(
     .sort();
   if (dates.length > 0) return dates[0];
   return doc.uploaded_at;
-}
-
-export function documentIcon(documentType: string): SymbolIcon {
-  const t = documentType.toLowerCase();
-  if (t.includes('eye')) return { ios: 'eye.fill', android: 'visibility' };
-  if (t.includes('lipid') || t.includes('cardio') || t.includes('ecg')) {
-    return { ios: 'waveform.path.ecg', android: 'monitor_heart' };
-  }
-  return { ios: 'drop.fill', android: 'water_drop' };
 }
 
 export function measurementIcon(metricName: string): SymbolIcon {

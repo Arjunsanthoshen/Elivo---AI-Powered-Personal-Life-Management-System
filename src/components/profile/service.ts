@@ -111,12 +111,12 @@ export type DetectedSuggestion = {
   source: string;
 };
 
-// Only existing pending document fields with an explicit profile column match
+// Only existing pending or verified document fields with an explicit profile column match
 // qualify. Family-member documents never supply personal-profile suggestions.
 export async function loadSuggestions(userId: string): Promise<DetectedSuggestion[]> {
   const { data: fields, error } = await supabase.from('document_fields')
     .select('id,document_id,field_name,field_value,normalized_value')
-    .eq('owner_user_id', userId).eq('review_status', 'pending')
+    .eq('owner_user_id', userId).in('review_status', ['pending', 'verified'])
     .in('field_name', Object.values(profileColumns)).order('created_at', { ascending: false });
   if (error) throw error;
   if (!fields.length) return [];

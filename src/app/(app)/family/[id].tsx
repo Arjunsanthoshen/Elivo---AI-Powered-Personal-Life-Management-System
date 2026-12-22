@@ -7,25 +7,28 @@ import { FamilyInfoCard, FamilyReminderCard, FamilyScreen, ProfileHeading, Simpl
 import { memberAge, type FamilyReminder } from '@/components/family/data';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { DocumentStatus } from '@/components/documents/ui';
+import { useVault } from '@/components/documents/vault';
 
 export default function FamilyMemberOverviewScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { getMember, documentsByMember, remindersByMember } = useFamily();
-  const theme = useTheme();
+  const { getMember, documentsForMember, healthForMember, remindersByMember, remoteLoading, remoteError, refresh } = useFamily();
+  const { loading, error } = useVault();
   const [reminder, setReminder] = useState<FamilyReminder | null>(null);
   const member = getMember(id);
   if (!member) {
-    return <FamilyScreen back><ThemedText style={Typography.heading}>Family member not found.</ThemedText></FamilyScreen>;
+    return <FamilyScreen back><DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />{!remoteLoading && !remoteError && <ThemedText style={Typography.heading}>Family member not found.</ThemedText>}</FamilyScreen>;
   }
-  const documents = documentsByMember[member.id] ?? [];
+  const documents = documentsForMember(member.id);
+  const health = healthForMember(member.id);
+  const count = (length: number) => loading ? 'Loading…' : error ? 'Unavailable' : `${length} ${length === 1 ? 'document' : 'documents'}`;
   const reminders = remindersByMember[member.id] ?? [];
   return (
     <FamilyScreen back>
       <ProfileHeading member={member} age={memberAge(member.birthday)} />
       <View style={{ gap: Spacing.two }}>
-        <FamilyInfoCard icon="▤" title="Documents" subtitle={`${documents.length} items (${documents.length ? documents.map((document) => document.title.replace(/ Document| Certificate| Record| Summary/g, '')).join(', ') : 'None'})`} onPress={() => router.push({ pathname: '/family/[id]/documents', params: { id: member.id } })} />
-        <FamilyInfoCard icon="♡" title="Health Records" subtitle="Growth, vaccinations, allergies" onPress={() => router.push({ pathname: '/family/[id]/health', params: { id: member.id } })} />
+        <FamilyInfoCard icon="▤" title="Documents" subtitle={count(documents.length)} onPress={() => router.push({ pathname: '/family/[id]/documents', params: { id: member.id } })} />
+        <FamilyInfoCard icon="♡" title="Health Records" subtitle={count(health.length)} onPress={() => router.push({ pathname: '/family/[id]/health', params: { id: member.id } })} />
         <FamilyInfoCard icon="▦" title="Important Dates" subtitle="Birthday, school events, checkups" onPress={() => router.push({ pathname: '/family/[id]/dates', params: { id: member.id } })} />
       </View>
       <View style={styles.sectionHeading}>
@@ -35,9 +38,9 @@ export default function FamilyMemberOverviewScreen() {
         </Pressable>
       </View>
       {reminders.slice(0, 2).map((item) => <FamilyReminderCard key={item.id} reminder={item} onPress={() => setReminder(item)} />)}
-      {!reminders.length && <ThemedText themeColor="textSecondary">No upcoming family reminders.</ThemedText>}
-      <ThemedText themeColor="textSecondary" style={[Typography.compact, { textAlign: 'center', color: theme.textSecondary }]}>Reminders shown here are sample family data.</ThemedText>
-      <SimpleDetailModal visible={!!reminder} title={reminder?.title ?? ''} detail={reminder ? `${reminder.date}\nSample family reminder. No reminder was added to your personal Reminders module.` : ''} onClose={() => setReminder(null)} />
+      <DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />
+      {!remoteLoading && !remoteError && !reminders.length && <ThemedText themeColor="textSecondary">No upcoming family reminders.</ThemedText>}
+      <SimpleDetailModal visible={!!reminder} title={reminder?.title ?? ''} detail={reminder ? `${reminder.date}${reminder.detail ? `\n${reminder.detail}` : ''}` : ''} onClose={() => setReminder(null)} />
     </FamilyScreen>
   );
 }

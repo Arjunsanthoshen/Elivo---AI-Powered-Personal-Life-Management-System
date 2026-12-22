@@ -2,12 +2,13 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, Pressable, TextInput, View } from 'react-native';
 import { Button } from '@/components/button';
-import { initialFiles } from '@/components/documents/data';
+import { FileTypeIcon } from '@/components/documents/file-type-icon';
+import { useVault } from '@/components/documents/vault';
 import { Icon, ModuleScreen, styles } from '@/components/module-screen';
 import { Calendar } from '@/components/reminders/calendar';
 import { formatDate, newReminder, timings, today, type Reminder } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
-import { fileById, openFile, Options, Row } from '@/components/reminders/ui';
+import { openFile, Options, Row } from '@/components/reminders/ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -24,7 +25,8 @@ export default function ReminderDetails() {
   const theme = useTheme();
   const { scheme } = useAppearance();
   const card = useCardStyle();
-  const file = fileById(draft.document);
+  const { files } = useVault();
+  const file = files.find(item => item.id === draft.document);
   const valid = !!draft.title.trim();
   function toggle(name: Selector) {
     Keyboard.dismiss();
@@ -53,7 +55,7 @@ export default function ReminderDetails() {
       footer={<Button label="Save Reminder" onPress={submit} disabled={!valid} />}>
       {review === '1' && deadline && (
         <ThemedText themeColor="textSecondary" style={Typography.caption}>
-          {fileById(deadline.document)?.name} • Detected date: {formatDate(deadline.due)}
+          {files.find(item => item.id === deadline.document)?.name ?? 'Linked document unavailable'} • Detected date: {formatDate(deadline.due)}
         </ThemedText>
       )}
       <View style={[card, { overflow: 'hidden' }]}>
@@ -89,6 +91,7 @@ export default function ReminderDetails() {
                   gap: Spacing.two,
                   minHeight: 32,
                 }}>
+                <FileTypeIcon mimeType={file.mime_type} name={file.name} storagePath={file.storage_path} size={36} />
                 <ThemedText style={[Typography.input, { flexShrink: 1 }]}>{file.name}</ThemedText>
                 <Icon name="open" size={18} color="accent" />
               </Pressable>
@@ -111,9 +114,9 @@ export default function ReminderDetails() {
         </Row>
         {selector === 'document' && (
           <Options
-            options={['None', ...initialFiles.map((f) => f.name)]}
+            options={['None', ...files.map((f) => f.name)]}
             selected={file?.name ?? 'None'}
-            choose={(index) => select({ document: initialFiles[index - 1]?.id })}
+            choose={(index) => select({ document: files[index - 1]?.id })}
           />
         )}
         <Row
@@ -179,7 +182,7 @@ export default function ReminderDetails() {
         </Pressable>
       )}
       <ThemedText themeColor="textSecondary" style={Typography.caption}>
-        Demo only. Reminders last until sign-out or reload. Notifications are off.
+        Reminders are available for this session. Notifications are off.
       </ThemedText>
     </ModuleScreen>
   );

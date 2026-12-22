@@ -110,12 +110,17 @@ def _primary_record_date(doc: dict, measurements: list[dict]) -> str:
     return str(uploaded_at)[:10] if uploaded_at else ""
 
 
+def _health_documents(client: Client, owner_user_id: str, columns: str = "*"):
+    # The Vault and health module share the same private documents table.
+    return client.table("documents").select(columns).eq("owner_user_id", owner_user_id).or_(
+        f"storage_path.like.{owner_user_id}/health/%,document_type.eq.Health"
+    )
+
+
 def _get_owned_document(client: Client, owner_user_id: str, document_id: str) -> dict:
     res = (
-        client.table("documents")
-        .select("*")
+        _health_documents(client, owner_user_id)
         .eq("id", document_id)
-        .eq("owner_user_id", owner_user_id)
         .limit(1)
         .execute()
     )
@@ -138,7 +143,7 @@ def list_health_records(
     profile_id = _normalize_profile_id(family_profile_id)
     patient_name = _verify_profile_ownership(client, user.id, profile_id)
 
-    query = client.table("documents").select("*").eq("owner_user_id", user.id)
+    query = _health_documents(client, user.id)
     if profile_id is None:
         query = query.is_("family_profile_id", "null")
     else:
@@ -480,7 +485,7 @@ def _fetch_profile_document_ids(
     owner_user_id: str,
     profile_id: str | None,
 ) -> list[str]:
-    query = client.table("documents").select("id").eq("owner_user_id", owner_user_id)
+    query = _health_documents(client, owner_user_id, "id")
     if profile_id is None:
         query = query.is_("family_profile_id", "null")
     else:
@@ -593,7 +598,7 @@ def export_health_summary(
     profile_id = _normalize_profile_id(body.family_profile_id)
     patient_name = _verify_profile_ownership(client, user.id, profile_id)
 
-    doc_query = client.table("documents").select("*").eq("owner_user_id", user.id)
+    doc_query = _health_documents(client, user.id)
     if profile_id is None:
         doc_query = doc_query.is_("family_profile_id", "null")
     else:

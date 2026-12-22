@@ -18,7 +18,6 @@ import { AppHeader } from '@/components/app-header';
 import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
 import {
-  filenameFromPath,
   formatFileSize,
   formatMeasurementDisplay,
   formatRecordDate,
@@ -27,7 +26,7 @@ import {
 } from '@/components/health/data';
 import { HealthIllustration } from '@/components/health/illustrations';
 import { useHealthRecords } from '@/components/health/store';
-import { PdfBadge } from '@/components/reminders/ui';
+import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { ThemedText } from '@/components/themed-text';
 import { Controls, MaxContentWidth, Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -182,10 +181,10 @@ export default function ReportDetailsScreen() {
                 </View>
 
                 <View style={[card, styles.attachmentCard]}>
-                  <PdfBadge />
+                  <FileTypeIcon mimeType={doc.mime_type} name={doc.title} storagePath={doc.storage_path} />
                   <View style={styles.attachmentMeta}>
                     <ThemedText numberOfLines={1} style={styles.fileName}>
-                      {filenameFromPath(doc.storage_path, doc.title)}
+                      {doc.title}
                     </ThemedText>
                     <ThemedText themeColor="textSecondary" style={Typography.caption}>
                       Source: Uploaded Report • {formatFileSize(doc.file_size_bytes)}
@@ -257,7 +256,7 @@ export default function ReportDetailsScreen() {
                                 {item.measurement_name}
                               </ThemedText>
                               <ThemedText themeColor="textSecondary" style={Typography.compact}>
-                                {formatRecordDate(item.measured_on ?? doc.uploaded_at)}
+                                {formatRecordDate(item.measured_on)}
                               </ThemedText>
                             </View>
                             <View style={styles.measurementRight}>

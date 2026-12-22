@@ -1,15 +1,10 @@
+import type { VaultFile } from '@/components/documents/data';
+
 export type FamilyMember = {
   id: string;
   name: string;
   relationship: string;
   birthday?: string;
-};
-
-export type FamilyDocument = {
-  id: string;
-  title: string;
-  subtitle: string;
-  detail: string;
 };
 
 export type FamilyDate = {
@@ -24,6 +19,7 @@ export type FamilyReminder = {
   title: string;
   date: string;
   icon: string;
+  detail: string;
 };
 
 export const relationships = [
@@ -31,44 +27,20 @@ export const relationships = [
   'Grandfather', 'Grandmother', 'Other',
 ];
 
-export const initialMembers: FamilyMember[] = [];
+export type PersistedFamily = { members: FamilyMember[]; dates: FamilyDate[] };
 
-export const initialDates: FamilyDate[] = [];
+// Fixed identifiers of legacy demo profiles. Retain user-created dates and all other profiles.
+const legacyDemoMemberIds = new Set(['anika-rao', 'ravi-rao']);
+export function removeLegacyFamilyMocks<T extends Partial<PersistedFamily>>(stored: T): T {
+  if (!Array.isArray(stored.members)) return stored;
+  const members = stored.members.filter(member => !legacyDemoMemberIds.has(member.id));
+  return members.length === stored.members.length ? stored : { ...stored, members };
+}
 
-export const documentsByMember: Record<string, FamilyDocument[]> = {
-  'ravi-rao': [
-    { id: 'ravi-id', title: 'ID Document', subtitle: 'Identity • Sample', detail: 'Mock family profile document for demonstration.' },
-    { id: 'ravi-school', title: 'School Certificate', subtitle: 'Education • Sample', detail: 'Mock school certificate entry for demonstration.' },
-    { id: 'ravi-vaccine', title: 'Vaccination Record', subtitle: 'Health • Sample', detail: 'Mock vaccination record entry for demonstration.' },
-  ],
-  'anika-rao': [
-    { id: 'anika-id', title: 'ID Document', subtitle: 'Identity • Sample', detail: 'Mock family profile document for demonstration.' },
-    { id: 'anika-insurance', title: 'Insurance Summary', subtitle: 'Insurance • Sample', detail: 'Mock insurance document entry for demonstration.' },
-  ],
-};
-
-export const healthByMember: Record<string, { title: string; details: string[] }[]> = {
-  'ravi-rao': [
-    { title: 'Growth Information', details: ['Height: Sample entry', 'Weight: Sample entry'] },
-    { title: 'Vaccination History', details: ['Routine immunization • Sample entry', 'Booster • Sample entry'] },
-    { title: 'Allergies', details: ['No entries recorded in this demo'] },
-  ],
-  'anika-rao': [
-    { title: 'Growth Information', details: ['No sample entries available'] },
-    { title: 'Vaccination History', details: ['No sample entries available'] },
-    { title: 'Allergies', details: ['No entries recorded in this demo'] },
-  ],
-};
-
-export const remindersByMember: Record<string, FamilyReminder[]> = {
-  'ravi-rao': [
-    { id: 'ravi-booster', title: 'Vaccination (Booster)', date: 'Sat, Apr 20, 10:00 AM', icon: '＋' },
-    { id: 'ravi-school-checkup', title: 'School Annual Checkup', date: 'Wed, May 15, 9:00 AM', icon: '▦' },
-  ],
-  'anika-rao': [
-    { id: 'anika-checkup', title: 'Annual Checkup', date: 'Fri, Jun 14, 9:30 AM', icon: '♡' },
-  ],
-};
+export function filesForFamilyMember(files: VaultFile[], userId: string | undefined, memberId: string) {
+  if (!userId) return [];
+  return files.filter(file => file.owner_user_id === userId && file.family_profile_id === memberId);
+}
 
 export function memberAge(birthday?: string) {
   if (!birthday) return null;

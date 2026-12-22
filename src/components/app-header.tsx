@@ -131,7 +131,7 @@ export function AppHeader({ back }: { back?: boolean }) {
             ) : (
               <>
                 <ThemedText type="small">
-                  Demo reminders • {prefs.notifications ? 'Alerts enabled' : 'Alerts muted'}
+                  Reminder alerts • {prefs.notifications ? 'Alerts enabled' : 'Alerts muted'}
                 </ThemedText>
                 {!upcoming.length && <ThemedText>No pending reminders.</ThemedText>}
                 {upcoming.map(({ id, title, due }) => (

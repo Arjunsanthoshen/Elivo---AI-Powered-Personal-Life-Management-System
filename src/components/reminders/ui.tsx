@@ -1,7 +1,6 @@
 import { router } from 'expo-router';
 import { type ReactNode } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
-import { initialFiles } from '@/components/documents/data';
 import { Icon, icons, styles } from '@/components/module-screen';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
@@ -10,35 +9,6 @@ import { useTheme } from '@/hooks/use-theme';
 export function openFile(id: string) {
   Keyboard.dismiss();
   router.push({ pathname: '/documents/viewer', params: { id } });
-}
-export function fileById(id?: string) {
-  return initialFiles.find((file) => file.id === id);
-}
-export function PdfBadge() {
-  const theme = useTheme();
-  return (
-    <View
-      style={[
-        styles.center,
-        { backgroundColor: theme.error + '10', borderRadius: 10, width: 42, height: 46 },
-      ]}>
-      <Icon name="file" color="error" size={30} />
-      <ThemedText
-        style={{
-          position: 'absolute',
-          bottom: 7,
-          borderRadius: 3,
-          paddingHorizontal: 3,
-          fontSize: 10,
-          lineHeight: 14,
-          fontWeight: '800',
-          backgroundColor: theme.error,
-          color: theme.background,
-        }}>
-        PDF
-      </ThemedText>
-    </View>
-  );
 }
 export function Row({
   icon,
