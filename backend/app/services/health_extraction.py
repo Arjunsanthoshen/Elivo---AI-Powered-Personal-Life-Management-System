@@ -6,7 +6,8 @@ from google.genai import types
 from app.core.config import get_settings
 from app.core.supabase import get_service_client
 from app.schemas.health import ExtractionPayload
-from app.services.text_extraction import extract_pages
+from app.services.text_extraction import ExtractedPage, extract_pages
+from app.services.document_intelligence import AnalysisUnavailable, check_gemini_eligibility, analysis_input_fits
 from app.services.document_extraction import (
     owned_document, is_health_document, transition_status, extract_owned_pages, save_extracted_pages,
 )
@@ -39,8 +40,13 @@ def extract_text_from_bytes(file_bytes: bytes, mime_type: str) -> str:
     return "\n\n".join(page.text for page in extract_pages(file_bytes, mime_type))
 
 
-def parse_measurements_with_gemini(extracted_text: str) -> ExtractionPayload:
+def parse_measurements_with_gemini(pages: list[ExtractedPage]) -> ExtractionPayload:
     """Send extracted text only to Gemini API and validate JSON output with Pydantic."""
+    # Health reports use the same gate as the document analysis stage.
+    check_gemini_eligibility(pages)
+    if not analysis_input_fits(pages):
+        raise AnalysisUnavailable("Health report exceeds the structured extraction limit.")
+    extracted_text = "\n\n".join(page.text for page in pages)
     settings = get_settings()
     if not settings.gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured on the server.")
@@ -90,8 +96,7 @@ def run_health_extraction(
             save_extracted_pages(service, document, pages)
         except Exception:
             logger.exception("Could not persist page text for document_id=%s", document_id)
-        extracted_text = "\n\n".join(page.text for page in pages)
-        payload = parse_measurements_with_gemini(extracted_text)
+        payload = parse_measurements_with_gemini(pages)
 
         if payload.measurements:
             rows = [
@@ -110,8 +115,8 @@ def run_health_extraction(
             service.table("health_measurements").insert(rows).execute()
 
         transition_status(service, document, "processing", "completed")
-    except Exception:
-        logger.exception("Health extraction failed for document_id=%s", document_id)
+    except Exception as exc:
+        logger.warning("Health extraction failed for document_id=%s (%s)", document_id, type(exc).__name__)
         if claimed:
             try:
                 transition_status(service, document, "processing", "failed")

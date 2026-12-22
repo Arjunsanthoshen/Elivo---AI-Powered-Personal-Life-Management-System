@@ -1,0 +1,64 @@
+import unittest
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+from fastapi import Response
+from app.core.supabase import AuthenticatedUser
+from app.routers import documents
+from app.services import document_intelligence as intelligence
+
+OWNER = "00000000-0000-4000-8000-000000000001"
+DOC_ID = "00000000-0000-4000-8000-000000000002"
+
+
+class StatusTests(unittest.TestCase):
+    def setUp(self):
+        self.doc = {"id": DOC_ID, "owner_user_id": OWNER, "storage_path": f"{OWNER}/vault/{DOC_ID}.pdf",
+                    "document_type": "Personal", "processing_status": "uploaded"}
+        self.client = Mock()
+        self.classification = self.client.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value
+        self.classification.data = []
+        self.artifact = {"pages": [{"page_number": 1, "text": "synthetic text", "method": "digital"}]}
+        self.user = AuthenticatedUser(id=OWNER, access_token="synthetic")
+        for module, name, result in [
+            (documents, "get_user_client", self.client),
+            (documents, "owned_document", self.doc),
+            (documents, "get_service_client", Mock()),
+            (documents, "load_extraction_artifact", self.artifact),
+            (intelligence, "check_gemini_eligibility", None),
+        ]:
+            patcher = patch.object(module, name, return_value=result)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def stage(self):
+        response = Response()
+        result = documents.document_processing(UUID(DOC_ID), response, self.user)
+        self.assertNotIn("pages", result)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        return result["stage"]
+
+    def test_actual_stages(self):
+        self.assertEqual(self.stage(), "uploaded")
+        self.doc["processing_status"] = "failed"
+        self.assertEqual(self.stage(), "extraction_failed")
+        self.doc["processing_status"] = "processing"
+        self.load_extraction_artifact.return_value = None
+        self.assertEqual(self.stage(), "extracting")
+        self.load_extraction_artifact.return_value = self.artifact
+        self.assertEqual(self.stage(), "analyzing")
+        self.doc["processing_status"] = "completed"
+        self.assertEqual(self.stage(), "text_ready")
+        self.artifact["analysis_failure"] = "rate_limit"
+        self.assertEqual(self.stage(), "analysis_failed")
+        self.check_gemini_eligibility.side_effect = intelligence.AnalysisUnavailable()
+        self.assertEqual(self.stage(), "analysis_blocked")
+        self.classification.data = [{"id": "classification"}]
+        self.assertEqual(self.stage(), "completed")
+
+    def test_vault_health_and_legacy_are_distinct(self):
+        self.doc["storage_path"] = f"{OWNER}/health/{DOC_ID}.pdf"
+        self.doc["document_type"] = "Health"
+        self.assertEqual(self.stage(), "uploaded")
+        self.doc["storage_path"] = f"{OWNER}/health/legacy-report.pdf"
+        self.assertEqual(self.stage(), "health_workflow")

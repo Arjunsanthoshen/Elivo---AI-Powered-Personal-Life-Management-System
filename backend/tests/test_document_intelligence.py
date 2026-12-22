@@ -116,7 +116,7 @@ class AnalysisRouteTests(unittest.TestCase):
         for module, name, result in [
             (documents, "get_user_client", Mock()), (documents, "get_service_client", Mock()),
             (documents, "owned_document", self.doc), (documents, "load_extracted_pages", PAGES),
-            (documents, "transition_status", True),
+            (documents, "transition_status", True), (documents, "save_analysis_failure", None),
             (intelligence, "list_fields", []), (intelligence, "check_gemini_eligibility", None),
             (intelligence, "analyze_pages", analysis()), (intelligence, "save_fields", [{"field_name": "document_classification"}]),
         ]:
@@ -143,6 +143,8 @@ class AnalysisRouteTests(unittest.TestCase):
         self.analyze_pages.side_effect = APIError(429, {"error": {"message": "rate limited"}})
         self.assertEqual(self.call()[0], 429)
         self.save_fields.assert_not_called()
+        self.save_analysis_failure.assert_called_once()
+        self.assertEqual(self.save_analysis_failure.call_args.args[-1], "rate_limit")
         self.assertEqual(self.transition_status.call_args.args[-2:], ("processing", "completed"))
 
     def test_privacy_and_failures(self):

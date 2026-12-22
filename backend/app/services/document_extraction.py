@@ -34,6 +34,13 @@ def is_health_document(document: dict) -> bool:
             or document.get("document_type") == "Health")
 
 
+def is_legacy_health_document(document: dict) -> bool:
+    # Health API uploads use a separate random filename; Vault uploads use
+    # the document ID itself. Only the former use the legacy measurement job.
+    filename = document["storage_path"].rsplit("/", 1)[-1]
+    return is_health_document(document) and filename.rsplit(".", 1)[0] != str(document["id"])
+
+
 def transition_status(client, document: dict, previous: str, target: str) -> bool:
     """Compare-and-set prevents competing requests claiming the same document."""
     result = (client.table("documents").update({"processing_status": target})
@@ -84,20 +91,49 @@ def save_extracted_pages(client, document: dict, pages: list[ExtractedPage]) -> 
     )
 
 
-def load_extracted_pages(client, document: dict) -> list[ExtractedPage] | None:
+def load_extraction_artifact(client, document: dict) -> dict | None:
     try:
         data = client.storage.from_(get_settings().supabase_health_bucket).download(_artifact_path(document))
     except StorageApiError as exc:
         if str(exc.status) == "404" or exc.code in {"NoSuchKey", "ObjectNotFound"}:
             return None
         raise
-    payload = json.loads(data)
+    try:
+        payload = json.loads(data)
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
     if (payload.get("version") != 1 or payload.get("document_id") != str(document["id"])
             or payload.get("source_path") != document["storage_path"]
             or payload.get("mime_type") != document["mime_type"]
             or payload.get("file_size_bytes") != document.get("file_size_bytes")):
         return None
-    pages = [ExtractedPage(**page) for page in payload["pages"]]
-    if not pages or not any(page.text.strip() for page in pages):
+    try:
+        pages = [ExtractedPage(**page) for page in payload["pages"]]
+    except (KeyError, TypeError):
         return None
-    return pages
+    if (not pages or any(type(page.page_number) is not int or page.page_number != index
+                         or not isinstance(page.text, str) or not isinstance(page.method, str)
+                         or page.method not in {"digital", "ocr", "mixed"}
+                         for index, page in enumerate(pages, 1))
+            or not any(page.text.strip() for page in pages)):
+        return None
+    return payload
+
+
+def load_extracted_pages(client, document: dict) -> list[ExtractedPage] | None:
+    artifact = load_extraction_artifact(client, document)
+    return [ExtractedPage(**page) for page in artifact["pages"]] if artifact else None
+
+
+def save_analysis_failure(client, document: dict, reason: str) -> None:
+    """Persist only a safe failure code alongside the existing private text."""
+    artifact = load_extraction_artifact(client, document)
+    if artifact is None:
+        return
+    artifact["analysis_failure"] = reason
+    client.storage.from_(get_settings().supabase_health_bucket).upload(
+        _artifact_path(document), json.dumps(artifact, ensure_ascii=False).encode("utf-8"),
+        file_options={"content-type": "application/json", "upsert": "true", "cache-control": "0"},
+    )

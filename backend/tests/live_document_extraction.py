@@ -37,7 +37,8 @@ def create_account():
 
 def upload(account, data, mime):
     doc_id = str(uuid4())
-    path = f"{account['id']}/vault/{doc_id}.{'pdf' if mime == 'application/pdf' else 'png'}"
+    extension = {'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg'}[mime]
+    path = f"{account['id']}/vault/{doc_id}.{extension}"
     artifact = f"{account['id']}/.elivo-extraction/{doc_id}.json"
     account["paths"].extend([path, artifact])
     account["client"].storage.from_(settings.supabase_health_bucket).upload(
@@ -154,8 +155,9 @@ def cleanup():
             bucket.remove(account["paths"])
         admin.table("documents").delete().eq("owner_user_id", account["id"]).execute()
         admin.auth.admin.delete_user(account["id"])
-        assert not admin.table("documents").select("id").eq("owner_user_id", account["id"]).execute().data
-        for folder in ("vault", ".elivo-extraction"):
+        for table in ("documents", "document_fields", "health_measurements"):
+            assert not admin.table(table).select("id").eq("owner_user_id", account["id"]).execute().data
+        for folder in ("vault", "health", ".elivo-extraction"):
             assert not bucket.list(f"{account['id']}/{folder}")
         try:
             admin.auth.admin.get_user_by_id(account["id"])

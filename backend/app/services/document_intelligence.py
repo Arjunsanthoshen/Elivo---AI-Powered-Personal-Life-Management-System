@@ -103,13 +103,17 @@ def check_gemini_eligibility(pages: list[ExtractedPage]) -> None:
     raise AnalysisUnavailable("Document Gemini processing is disabled or this synthetic text is not approved.")
 
 
+def analysis_input_fits(pages: list[ExtractedPage]) -> bool:
+    return bool(pages) and len(page_payload(pages)) <= MAX_INPUT_CHARS
+
+
 def analyze_pages(pages: list[ExtractedPage]) -> DocumentAnalysis:
     check_gemini_eligibility(pages)
     settings = get_settings()
     if not settings.gemini_api_key:
         raise AnalysisUnavailable("Gemini API key is not configured.")
     payload = page_payload(pages)
-    if not pages or len(payload) > MAX_INPUT_CHARS:
+    if not analysis_input_fits(pages):
         raise InvalidAnalysis("Document is empty or exceeds the structured extraction limit.")
     with genai.Client(
         api_key=settings.gemini_api_key,
