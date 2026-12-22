@@ -1,6 +1,6 @@
-// Storage and metadata cannot be committed atomically. Keep an account-scoped
-// recovery record before either operation and recheck the database before removing bytes.
-type Entry = { path: string; readyAfter: number };
+// Only deliberate deletions may schedule storage cleanup. Uploads whose
+// metadata could not be saved must retain their bytes for recovery or retry.
+type Entry = { path: string; readyAfter: number; intent: 'delete' };
 type Storage = { getItem(key: string): Promise<string | null>; setItem(key: string, value: string): Promise<void> };
 const recoveryDelay = 2 * 60 * 1000;
 
@@ -11,18 +11,21 @@ export function createRecoveryJournal(storage: Storage, userId: string, remove: 
     if (!raw) return [];
     const entries: unknown = JSON.parse(raw);
     if (!Array.isArray(entries)) throw new Error('Document recovery storage is invalid.');
-    return entries.map(value => {
+    return entries.flatMap(value => {
       const entry = typeof value === 'string' ? { path: value, readyAfter: 0 } : value;
       if (!entry || typeof entry.path !== 'string' || !entry.path.startsWith(`${userId}/`) || !Number.isFinite(entry.readyAfter)) throw new Error('Document recovery storage is invalid.');
-      return entry as Entry;
+      // Older entries did not distinguish failed uploads from explicit deletes.
+      // Preserve their storage objects rather than risk deleting an upload.
+      if (entry.intent !== 'delete') return [];
+      return [entry as Entry];
     });
   }
   function write(entries: Entry[]) { return storage.setItem(key, JSON.stringify(entries)); }
   return {
-    async register(path: string) {
+    async registerDeletion(path: string) {
       if (!path.startsWith(`${userId}/`)) throw new Error('Document recovery path is invalid.');
       const entries = await read();
-      await write([...entries.filter(entry => entry.path !== path), { path, readyAfter: now() + recoveryDelay }]);
+      await write([...entries.filter(entry => entry.path !== path), { path, readyAfter: now() + recoveryDelay, intent: 'delete' }]);
     },
     async complete(path: string) {
       await write((await read()).map(entry => entry.path === path ? { ...entry, readyAfter: 0 } : entry));

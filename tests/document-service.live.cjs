@@ -72,6 +72,23 @@ async function run() {
     if(!aOk||!bOk) throw new Error('Upload prerequisites failed');
     await test('A uploads Health document using backend-compatible path',async()=>{health=await upload(a,{title:'A Report',category:'Health',mimeType:'image/png'},png);assert.equal(health.storage_path.startsWith(`${a.id}/health/`),true);});
     await test('Signed PDF and image retrieval returns exact original bytes',async()=>{await compareBytes(a,pa,pdf);await compareBytes(b,pb,png);});
+    await test('Storage-only upload can be restored by retrying identical bytes', async()=>{
+      const orphanId=randomUUID(), orphanPath=a.service.objectPath(a.id,orphanId,'image/png','Personal');
+      a.paths.push(orphanPath);remember();
+      checked(await a.client.storage.from('documents').upload(orphanPath,png,{contentType:'image/png'}));
+      assert.equal((await a.service.listDocuments(a.id)).some(d=>d.id===orphanId),false);
+      const restored=await a.service.uploadDocument(a.id,orphanId,{title:'Recovered synthetic photo',mimeType:'image/png',category:'Personal'},png);
+      assert.equal(restored.storage_path,orphanPath);await compareBytes(a,restored,png);
+      assert.ok((await a.service.listDocuments(a.id)).some(d=>d.id===orphanId));
+      await a.service.deleteDocumentRow(a.id,orphanId,orphanPath);await a.service.removeUnreferencedObject(a.id,orphanPath);
+    });
+    await test('Metadata-only PDF is hidden from the vault without deleting its row',async()=>{
+      const mockId=randomUUID(),mockPath=a.service.objectPath(a.id,mockId,'application/pdf','Personal');
+      checked(await a.client.from('documents').insert({id:mockId,owner_user_id:a.id,title:'Metadata-only synthetic test',document_type:'Personal',storage_path:mockPath,mime_type:'application/pdf',file_size_bytes:123,processing_status:'uploaded'}));
+      assert.ok(await a.service.getDocument(a.id,mockId));
+      assert.equal((await a.service.listDocuments(a.id)).some(d=>d.id===mockId),false);
+      await a.service.deleteDocumentRow(a.id,mockId,mockPath);
+    });
     await test('Retrying the same upload ID/path returns the original document without duplicate metadata',async()=>{assert.equal((await a.service.uploadDocument(a.id,pa.id,{title:pa.title,category:pa.category,mimeType:'application/pdf'},pdf)).id,pa.id);assert.equal((await a.service.listDocuments(a.id)).filter(f=>f.id===pa.id).length,1);});
     await test('Metadata editing and persistence; title/category and status search/filter/sort',async()=>{pa=await a.service.editDocument(a.id,pa.id,'Renamed Certificate','Insurance');const docs=await a.service.listDocuments(a.id);assert.equal(docs.find(f=>f.id===pa.id).name,'Renamed Certificate');assert.equal(model.filterFiles(docs,'certificate','Finance','Title A–Z').length,1);assert.equal(model.filterFiles(docs,'uploaded','All','Largest first').length,docs.length);});
     await test('Health query excludes unrelated Vault PDF and includes Health upload',async()=>{const rows=checked(await a.client.from('documents').select('id').eq('owner_user_id',a.id).or(`storage_path.like.${a.id}/health/%,document_type.eq.Health`));assert.deepEqual(rows.map(row=>row.id),[health.id]);});

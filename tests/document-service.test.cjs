@@ -22,7 +22,7 @@ const ok = data => ({data,error:null,status:200});
 const fail = (code='42501',status=403) => ({data:null,error:{code,message:'Permission denied'},status});
 function setup(dbResults=[],storageResults={},signedIn=user) {
   const calls=[], storageCalls=[];
-  const storage = Object.fromEntries(['upload','remove','exists','createSignedUrl'].map(method => [method,async (...args) => {
+  const storage = Object.fromEntries(['upload','remove','exists','createSignedUrl','list','download'].map(method => [method,async (...args) => {
     storageCalls.push({method,args});const responses=storageResults[method];assert.ok(responses?.length,`Unexpected storage ${method}`);return responses.shift();
   }]));
   const supabase = { auth:{getSession:async()=>({data:{session:{user:{id:signedIn}}}})}, storage:{from:bucket=>{assert.equal(bucket,'documents');return storage;}}, from:table=>{
@@ -50,7 +50,8 @@ test('file validation checks MIME, size and actual file signature',()=>{
 });
 test('empty user vault and paginated retrieval are owner scoped', async()=>{
   const first=Array.from({length:500},(_,i)=>({...row,id:String(i)}));
-  const {service,calls}=setup([ok(first),ok([row])]);assert.equal((await service.listDocuments(user)).length,501);
+  const {service,calls,storageCalls}=setup([ok(first),ok([row])],{list:[ok([{id:'object-id',name:`${id}.pdf`,metadata:{size:pdf.byteLength}}])]});assert.equal((await service.listDocuments(user)).length,501);
+  assert.equal(storageCalls.length,1);assert.equal(storageCalls[0].args[0],`${user}/vault`);
   for(const call of calls) assert.ok(call.steps.some(s=>s[0]==='eq'&&s[1]==='owner_user_id'&&s[2]===user));
   assert.deepEqual(calls[1].steps.find(s=>s[0]==='range'),['range',500,999]);
   assert.deepEqual(await setup([ok([])]).service.listDocuments(user),[]);
@@ -65,13 +66,36 @@ test('repeat upload ID returns existing metadata and performs no upload',async()
   const {service,storageCalls,calls}=setup([ok(row)]);assert.equal((await service.uploadDocument(user,id,draft,pdf)).id,id);assert.deepEqual(storageCalls,[]);assert.equal(calls.length,1);
 });
 test('storage failure does not insert metadata; uncertain network outcome is classified', async()=>{
-  const {service,calls}=setup([ok(null)],{upload:[{data:null,error:{name:'StorageUnknownError'}}]});await assert.rejects(()=>service.uploadDocument(user,id,draft,pdf),service.UnconfirmedDocumentOperation);assert.equal(calls.length,1);
+  const {service,calls}=setup([ok(null)],{upload:[{data:null,error:{name:'StorageUnknownError'}}],download:[fail('Unavailable',503)]});await assert.rejects(()=>service.uploadDocument(user,id,draft,pdf),service.UnconfirmedDocumentOperation);assert.equal(calls.length,1);
 });
-test('definite metadata failure leaves recovery journal able to remove unreferenced file',async()=>{
-  const {service,storageCalls}=setup([ok(null),fail(),ok(null),ok([])],{upload:[ok({})],remove:[ok([{name:'doc-id.pdf'}])],exists:[{data:false,error:{code:'NoSuchKey',status:404}}]});
-  const journal=createRecoveryJournal(memoryStorage(),user,p=>service.removeUnreferencedObject(user,p));await journal.register(object);
-  await assert.rejects(()=>service.uploadDocument(user,id,draft,pdf),e=>e.code==='42501');await journal.complete(object);assert.equal(await journal.recover(),true);
-  assert.deepEqual(storageCalls.map(c=>c.method),['upload','remove','exists']);
+test('failed metadata insert preserves uploaded bytes and retries the same object safely',async()=>{
+  const {service,storageCalls}=setup([ok(null),fail(),ok(null),ok(null),ok(row)],{upload:[ok({}),{data:null,error:{name:'StorageApiError',code:'Duplicate',status:409}}],download:[ok(new Blob([pdf]))]});
+  await assert.rejects(()=>service.uploadDocument(user,id,draft,pdf),e=>e.code==='42501');
+  assert.equal((await service.uploadDocument(user,id,draft,pdf)).id,id);
+  assert.deepEqual(storageCalls.map(c=>c.method),['upload','upload','download']);
+});
+test('retry rejects a different file at the same path without deleting or inserting anything',async()=>{
+  const {service,calls,storageCalls}=setup([ok(null)],{upload:[{data:null,error:{code:'Duplicate',status:409}}],download:[ok(new Blob([new Uint8Array(pdf.byteLength)]))]});
+  await assert.rejects(()=>service.uploadDocument(user,id,draft,pdf),service.UnconfirmedDocumentOperation);
+  assert.equal(calls.length,1);
+  assert.deepEqual(storageCalls.map(c=>c.method),['upload','download']);
+});
+test('vault hides metadata without an owned nonempty storage object and propagates listing failures',async()=>{
+  const missing={...row,id:'missing',storage_path:`${user}/health/demo.pdf`};
+  const zero={...row,id:'zero',storage_path:`${user}/vault/zero.jpg`};
+  const wrongOwner={...row,id:'other',storage_path:'other-user/vault/real.pdf'};
+  const traversal={...row,id:'traversal',storage_path:`${user}/../other-user/file.pdf`};
+  const entries=Array.from({length:100},(_,index)=>({id:`file-${index}`,name:`extra-${index}.pdf`,metadata:{size:100}}));
+  const {service,storageCalls}=setup([ok([row,missing,zero,wrongOwner,traversal])],{list:[ok(entries),ok([{id:'real',name:`${id}.pdf`,metadata:{size:pdf.byteLength}},{id:'zero',name:'zero.jpg',metadata:{size:0}}]),ok([])]});
+  assert.deepEqual((await service.listDocuments(user)).map(d=>d.id),[id]);
+  assert.deepEqual(storageCalls.map(c=>[c.args[0],c.args[1].offset]),[[`${user}/vault`,0],[`${user}/vault`,100],[`${user}/health`,0]]);
+  await assert.rejects(()=>setup([ok([row])],{list:[fail('StorageUnavailable',503)]}).service.listDocuments(user),e=>e.code==='StorageUnavailable');
+});
+test('ambiguous legacy cleanup records are never allowed to delete uploaded bytes',async()=>{
+  const store=memoryStorage(),removed=[];
+  await store.setItem(`elivo.vault.cleanup.v1.${user}`,JSON.stringify([object,{path:`${user}/vault/another.pdf`,readyAfter:0}]));
+  const journal=createRecoveryJournal(store,user,async path=>removed.push(path));
+  assert.equal(await journal.recover(),true);assert.deepEqual(removed,[]);
 });
 test('ambiguous insert which actually committed returns the stored row and protects referenced bytes',async()=>{
   const {service,storageCalls}=setup([ok(null),fail('',0),ok(row),ok([{id}])],{upload:[ok({})]});
@@ -79,7 +103,7 @@ test('ambiguous insert which actually committed returns the stored row and prote
 });
 test('failed deletion leaves the existing file untouched',async()=>{
   const {service,storageCalls}=setup([ok(row),fail(),ok([{id}])]);const journal=createRecoveryJournal(memoryStorage(),user,p=>service.removeUnreferencedObject(user,p));
-  await journal.register(object);await assert.rejects(()=>service.deleteDocumentRow(user,id,object),e=>e.code==='42501');await journal.complete(object);assert.equal(await journal.recover(),true);assert.deepEqual(storageCalls,[]);
+  await journal.registerDeletion(object);await assert.rejects(()=>service.deleteDocumentRow(user,id,object),e=>e.code==='42501');await journal.complete(object);assert.equal(await journal.recover(),true);assert.deepEqual(storageCalls,[]);
 });
 test('processing document cannot be deleted; foreign storage paths cannot be signed or removed', async()=>{
   const {service,calls,storageCalls}=setup([ok({...row,processing_status:'processing'}),ok({...row,storage_path:'other/vault/file.pdf'})]);
@@ -91,13 +115,13 @@ test('successful metadata deletion then missing-object cleanup is idempotent',as
 });
 test('partial deletion cleanup failure is retained and retried across journal recreation',async()=>{
   const store=memoryStorage();let attempts=0;const remove=async()=>{if(++attempts===1)throw new Error('Network');};
-  const journal=createRecoveryJournal(store,user,remove);await journal.register(object);await journal.complete(object);assert.equal(await journal.recover(),false);
+  const journal=createRecoveryJournal(store,user,remove);await journal.registerDeletion(object);await journal.complete(object);assert.equal(await journal.recover(),false);
   assert.equal(await createRecoveryJournal(store,user,remove).recover(),true);assert.equal(attempts,2);
 });
 test('interrupted operations are delayed and account-scoped; another account cannot run cleanup',async()=>{
   const store=memoryStorage();let now=0;const removed=[];const remove=async p=>{removed.push(p);};
   const a=createRecoveryJournal(store,user,remove,()=>now);const b=createRecoveryJournal(store,'owner-b',remove,()=>now);
-  await a.register(object);assert.equal(await a.recover(),false);assert.equal(await b.recover(),true);assert.deepEqual(removed,[]);
+  await a.registerDeletion(object);assert.equal(await a.recover(),false);assert.equal(await b.recover(),true);assert.deepEqual(removed,[]);
   now=120001;assert.equal(await a.recover(),true);assert.deepEqual(removed,[object]);
   const {service,storageCalls}=setup([],{},'owner-b');await assert.rejects(()=>service.removeUnreferencedObject(user,object),/owning account/);assert.deepEqual(storageCalls,[]);
 });
@@ -218,64 +242,115 @@ test('download filename uses the sanitized title and correct file extension', as
   assert.deepEqual(storageCalls[0].args, [object, 300, { download: 'Test Title.pdf' }]);
 });
 
-test('Android download writes the actual document to the Save As URI and cleans temporary files', async () => {
+test('Android downloads use a granted folder instead of the redacted Intent result, and verify every byte', async () => {
   const operations = [];
   let canceled = false;
   let failWrite = false;
-  const destination = 'content://documents/new-file';
+  let emptyWrite = false;
+  let streamUnavailable = false;
+  let payload = Buffer.from(pdf);
+  let downloadSize = payload.length;
+  const destination = 'content://documents/tree/picked/document/new-file';
   const temporary = 'file:///cache/elivo-test.pdf';
+  const digest = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
   class MockFile {
     constructor(...parts) { this.uri = parts.join('/'); }
     exists = true;
+    saved = Buffer.alloc(0);
     static async downloadFileAsync(url, file) { operations.push(['fetch', url, file.uri]); }
-    async bytes() { return new Uint8Array(pdf); }
-    async write(bytes) {
+    get size() { return this.uri === destination ? this.saved.length : downloadSize; }
+    async base64() { return payload.toString('base64'); }
+    async digest() { return digest(this.uri === destination ? this.saved : payload); }
+    open(mode) {
+      if (streamUnavailable && mode === 'wt') throw new Error('Provider handles unavailable');
+      let offset = 0;
+      return { readBytes: async count => { const bytes = payload.subarray(offset, offset + count); offset += bytes.length; return bytes; },
+        writeBytes: async bytes => {
+          if (failWrite) throw new Error('Storage unavailable');
+          operations.push(['write', this.uri, bytes.length]);
+          if (!emptyWrite) this.saved = Buffer.concat([this.saved, bytes]);
+        }, close() {} };
+    }
+    async write(contents, options) {
       if (failWrite) throw new Error('Storage unavailable');
-      operations.push(['write', this.uri, bytes]);
+      operations.push(['fallback', this.uri, options]);
+      if (!emptyWrite) this.saved = Buffer.from(contents, 'base64');
     }
     delete() { operations.push(['delete', this.uri]); }
   }
+  let saved;
   const device = load('src/components/documents/device-files.ts', {
-    'expo-document-picker': {}, 'expo-image-picker': {}, 'expo-file-system': { File: MockFile, Paths: { cache: 'file:///cache' } }, 'expo-file-system/legacy': {},
+    'expo-document-picker': {}, 'expo-image-picker': {}, 'expo-file-system': {
+      File: MockFile, FileMode: { ReadOnly: 'r', Truncate: 'wt' }, Paths: { cache: 'file:///cache' },
+      Directory: { pickDirectoryAsync: async () => {
+        operations.push(['folder']);
+        if (canceled) throw Object.assign(new Error('Canceled'), { code: 'ERR_PICKER_CANCELLED' });
+        return { list: () => [{ name: 'Test Title.pdf' }], createFile: (name, mime) => { operations.push(['create', name, mime]); return saved = new MockFile(destination); } };
+      } },
+    }, 'expo-file-system/legacy': {},
     'expo-crypto': { randomUUID: () => 'test' }, 'expo-sharing': {}, 'expo-web-browser': {},
-    'expo-intent-launcher': { ResultCode: { Success: -1, Canceled: 0 }, startActivityAsync: async (action, params) => {
-      operations.push(['picker', action, params]);
-      return canceled ? { resultCode: 0 } : { resultCode: -1, data: destination };
-    } },
+    'expo-intent-launcher': { startActivityAsync: () => { throw new Error('Save As Intent must not be used'); } },
     'react-native': { Platform: { OS: 'android' } }, './data': data,
   });
   assert.equal(await device.downloadDocumentFile(data.displayFile(row), 'signed'), true);
+  assert.deepEqual(saved.saved, payload);
   assert.deepEqual(operations, [
-    ['fetch', 'signed', temporary],
-    ['picker', 'android.intent.action.CREATE_DOCUMENT', { category: 'android.intent.category.OPENABLE', type: 'application/pdf', extra: { 'android.intent.extra.TITLE': 'Test Title.pdf' }, flags: 3 }],
-    ['write', destination, new Uint8Array(pdf)],
-    ['delete', temporary],
+    ['fetch', 'signed', temporary], ['folder'], ['create', 'Test Title (2).pdf', 'application/pdf'],
+    ['write', destination, payload.length], ['delete', temporary],
   ]);
   operations.length = 0;
   canceled = true;
   assert.equal(await device.downloadDocumentFile(data.displayFile(row), 'signed'), false);
-  assert.deepEqual(operations.map(operation => operation[0]), ['fetch', 'picker', 'delete']);
+  assert.deepEqual(operations.map(operation => operation[0]), ['fetch', 'folder', 'delete']);
   operations.length = 0;
   canceled = false;
   failWrite = true;
   await assert.rejects(() => device.downloadDocumentFile(data.displayFile(row), 'signed'), /Storage unavailable/);
   assert.deepEqual(operations.slice(-2), [['delete', destination], ['delete', temporary]]);
+  operations.length = 0;
+  failWrite = false; emptyWrite = true;
+  await assert.rejects(() => device.downloadDocumentFile(data.displayFile(row), 'signed'), /incomplete/);
+  assert.deepEqual(operations.slice(-2), [['delete', destination], ['delete', temporary]]);
+  operations.length = 0;
+  downloadSize = 0;
+  await assert.rejects(() => device.downloadDocumentFile(data.displayFile(row), 'signed'), /empty or incomplete/);
+  assert.deepEqual(operations.map(operation => operation[0]), ['fetch', 'delete']);
+
+  // Large files are copied in bounded chunks and verified; providers without
+  // random-access handles can also save the exact bytes via native base64 decoding.
+  operations.length = 0;
+  emptyWrite = false;
+  payload = Buffer.alloc(Math.round(5.6 * 1024 * 1024), 0x7b);
+  downloadSize = payload.length;
+  const image = data.displayFile({ ...row, title: 'Large photo', mime_type: 'image/jpeg', file_size_bytes: payload.length });
+  assert.equal(await device.downloadDocumentFile(image, 'signed'), true);
+  assert.deepEqual(saved.saved, payload);
+  assert.ok(operations.filter(operation => operation[0] === 'write').every(operation => operation[2] <= 256 * 1024));
+  operations.length = 0;
+  streamUnavailable = true;
+  assert.equal(await device.downloadDocumentFile(image, 'signed'), true);
+  assert.deepEqual(saved.saved, payload);
+  assert.deepEqual(operations.map(operation => operation[0]), ['fetch', 'folder', 'create', 'fallback', 'delete']);
 });
 
-test('iOS download preserves existing files in the selected folder, and web opens the attachment URL', async () => {
+test('iOS download preserves existing files and web downloads verified bytes with the correct name', async (t) => {
   const operations = [];
+  const encoded = Buffer.from(pdf).toString('base64');
   const destination = {
-    async write(bytes) { operations.push(['write', bytes]); },
+    async write(contents, options) { operations.push(['write', contents, options]); this.contents = contents; },
+    async digest() { return this.contents; },
   };
   class MockFile {
     exists = true;
     static async downloadFileAsync() { operations.push(['fetch']); }
-    async bytes() { return new Uint8Array(pdf); }
+    size = pdf.byteLength;
+    async base64() { return encoded; }
+    async digest() { return encoded; }
     delete() { operations.push(['delete-cache']); }
   }
   const dependencies = {
     'expo-document-picker': {}, 'expo-image-picker': {}, 'expo-file-system': {
-      File: MockFile, Paths: { cache: 'cache' }, Directory: { pickDirectoryAsync: async () => ({
+      File: MockFile, FileMode: { ReadOnly: 'r', Truncate: 'wt' }, Paths: { cache: 'cache' }, Directory: { pickDirectoryAsync: async () => ({
         list: () => [{ name: 'Test Title.pdf' }],
         createFile: (name, mime) => { operations.push(['create', name, mime]); return destination; },
       }) },
@@ -285,9 +360,20 @@ test('iOS download preserves existing files in the selected folder, and web open
   };
   const device = load('src/components/documents/device-files.ts', dependencies);
   assert.equal(await device.downloadDocumentFile(data.displayFile(row), 'signed'), true);
-  assert.deepEqual(operations, [['fetch'], ['create', 'Test Title (2).pdf', 'application/pdf'], ['write', new Uint8Array(pdf)], ['delete-cache']]);
+  assert.deepEqual(operations, [['fetch'], ['create', 'Test Title (2).pdf', 'application/pdf'], ['write', encoded, { encoding: 'base64' }], ['delete-cache']]);
   operations.length = 0;
   dependencies['react-native'].Platform.OS = 'web';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'attachment'); assert.equal(options.cache, 'no-store');
+    return new Response(pdf);
+  });
+  const createObjectURL = URL.createObjectURL;
+  let savedBlob;
+  t.mock.method(URL, 'createObjectURL', blob => { savedBlob = blob; return createObjectURL(blob); });
+  const anchor = { click() { operations.push(['save', this.download]); }, remove() {} };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => anchor, body: { appendChild() {} } } });
+  t.after(() => { delete globalThis.document; });
   assert.equal(await device.downloadDocumentFile(data.displayFile(row), 'attachment'), true);
-  assert.deepEqual(operations, [['browser', 'attachment']]);
+  assert.deepEqual(operations, [['save', 'Test Title.pdf']]);
+  assert.equal(Buffer.compare(Buffer.from(await savedBlob.arrayBuffer()), Buffer.from(pdf)), 0);
 });

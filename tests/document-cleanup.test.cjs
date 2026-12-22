@@ -273,6 +273,7 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
     '@/components/documents/data': documentData, '@/components/documents/file-type': fileTypes,
     '@/components/documents/file-type-icon': { FileTypeIcon: 'FileTypeIcon' },
     '@/components/documents/image-preview': { DocumentImagePreview: 'DocumentImagePreview' },
+    '@/components/documents/pdf-preview': { DocumentPdfPreview: 'DocumentPdfPreview' },
     '@/components/documents/device-files': {
       downloadDocumentFile: async (record, url) => { events.push(['download', record.id, url]); return true; },
       openDocumentFile: async (record, url) => { events.push(['open', record.id, url]); },
@@ -292,7 +293,8 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
   const openMenu = tree => { mainOf(tree).props.children[0].props.openMenu(); return render(); };
   let tree = render();
   const initialPreview = mainOf(tree).props.children[1].props.children[1];
-  assert.equal(initialPreview.props.children[3].props.label, 'Open Document');
+  assert.equal(initialPreview.props.children[0].type, 'DocumentPdfPreview');
+  assert.deepEqual(initialPreview.props.children[1].props.children.map(control => control.props.accessibilityLabel), ['Open document', 'Zoom PDF']);
   assert.equal(menuOf(tree), false);
   tree = openMenu(tree);
   assert.deepEqual(mainOf(tree).props.children[1].props.children[1].props.style, initialPreview.props.style);
@@ -339,6 +341,8 @@ test('image preview renews expired links on focus and resume, retries image fail
   let focusCallback;
   let appStateCallback;
   let signedRequests = 0;
+  const removed = [];
+  const imageFile = { id: 'image-id', mime_type: 'image/jpeg', file_size_bytes: Math.round(5.6 * 1024 * 1024), name: 'Photo' };
   const { DocumentImagePreview } = load('src/components/documents/image-preview.tsx', {
     'react/jsx-runtime': require('react/jsx-runtime'),
     react: {
@@ -361,10 +365,14 @@ test('image preview renews expired links on focus and resume, retries image fail
     'expo-image': { Image: 'Image' },
     'expo-router': { useFocusEffect: callback => { focusCallback = callback; } },
     'react-native': {
-      ActivityIndicator: 'ActivityIndicator', View: 'View', StyleSheet: { create: styles => styles, absoluteFill: {} },
+      ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'android' }, View: 'View', StyleSheet: { create: styles => styles, absoluteFill: {} },
       AppState: { addEventListener: (event, callback) => { appStateCallback = callback; return { remove: () => { appStateCallback = undefined; } }; } },
     },
     '@/hooks/use-theme': { useTheme: () => ({ accent: '#0d9488' }) },
+    './device-files': { downloadLocalDocument: async (file, url) => {
+      assert.equal(file.file_size_bytes, imageFile.file_size_bytes);
+      return { uri: `file:///cache/${url}.jpg`, exists: true, delete() { removed.push(url); this.exists = false; } };
+    } },
     './service': { PREVIEW_SECONDS: 300, signedDocumentUrl: async (owner, id) => {
       assert.equal(owner, 'owner'); assert.equal(id, 'image-id');
       if (++signedRequests === 3) throw new Error('Network unavailable');
@@ -372,18 +380,18 @@ test('image preview renews expired links on focus and resume, retries image fail
     } },
     './ui': { DocumentStatus: 'DocumentStatus' },
   });
-  const render = (zoom = false) => { index = 0; return DocumentImagePreview({ userId: 'owner', documentId: 'image-id', name: 'Photo', zoom }); };
+  const render = (zoom = false) => { index = 0; return DocumentImagePreview({ userId: 'owner', file: imageFile, zoom }); };
   const settle = () => new Promise(setImmediate);
   const children = tree => tree.props.children;
   const errorStatus = tree => children(tree)[2]?.props?.children;
   render(); await settle();
   let tree = render();
-  assert.equal(children(tree)[0].props.source.uri, 'signed-1');
+  assert.equal(children(tree)[0].props.source.uri, 'file:///cache/signed-1.jpg');
   assert.equal(errorStatus(tree), undefined);
   children(tree)[0].props.onError();
   render(); await settle();
   tree = render();
-  assert.equal(children(tree)[0].props.source.uri, 'signed-2');
+  assert.equal(children(tree)[0].props.source.uri, 'file:///cache/signed-2.jpg');
   assert.equal(errorStatus(tree), undefined);
   children(tree)[0].props.onError();
   tree = render();
@@ -411,14 +419,124 @@ test('image preview renews expired links on focus and resume, retries image fail
   cleanup();
   render(); await settle();
   tree = render();
-  assert.equal(children(tree)[0].props.source.uri, 'signed-5');
+  assert.equal(children(tree)[0].props.source.uri, 'file:///cache/signed-5.jpg');
   assert.equal(signedRequests, 5);
   now += 300_001;
   cleanup = focusCallback();
   cleanup?.();
   render(); await settle();
   tree = render();
-  assert.equal(children(tree)[0].props.source.uri, 'signed-6');
+  assert.equal(children(tree)[0].props.source.uri, 'file:///cache/signed-6.jpg');
   assert.equal(errorStatus(tree), undefined);
   effectCleanup?.();
+  assert.deepEqual(removed, ['signed-1', 'signed-2', 'signed-4', 'signed-5', 'signed-6']);
+});
+
+test('PDF preview loading bar fills monotonically from empty through the first rendered page', async () => {
+  let instance;
+  let index = 0;
+  let finishSigning;
+  const signed = new Promise(resolve => { finishSigning = resolve; });
+  const animations = [];
+  let finishAnimation;
+  const theme = { accent: '#0d9488', divider: '#ddd', backgroundElement: '#fff', text: '#111' };
+  function mount(Component, props) {
+    const slots = [];
+    return {
+      render(next = props) { instance = slots; index = 0; return Component(next); },
+      cleanup() { for (const slot of slots) slot?.cleanup?.(); },
+    };
+  }
+  function sameDeps(a, b) { return a && a.length === b.length && a.every((value, i) => value === b[i]); }
+  const { DocumentPdfPreview } = load('src/components/documents/pdf-preview.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    react: {
+      useState: initial => {
+        const slots = instance, slot = index++;
+        if (!(slot in slots)) slots[slot] = { value: typeof initial === 'function' ? initial() : initial };
+        return [slots[slot].value, next => { slots[slot].value = typeof next === 'function' ? next(slots[slot].value) : next; }];
+      },
+      useRef: initial => {
+        const slot = index++;
+        if (!(slot in instance)) instance[slot] = { current: initial };
+        return instance[slot];
+      },
+      useCallback: (callback, deps) => {
+        const slot = index++;
+        if (!sameDeps(instance[slot]?.deps, deps)) instance[slot] = { value: callback, deps };
+        return instance[slot].value;
+      },
+      useEffect: (effect, deps) => {
+        const slot = index++;
+        if (!sameDeps(instance[slot]?.deps, deps)) {
+          instance[slot]?.cleanup?.();
+          instance[slot] = { deps, cleanup: effect() };
+        }
+      },
+    },
+    'react-native': {
+      View: 'View', Platform: { OS: 'android' }, useWindowDimensions: () => ({ scale: 3 }),
+      StyleSheet: { create: styles => styles, absoluteFill: {} }, Easing: { out: value => value, cubic: value => value },
+      Animated: {
+        Value: class { constructor(value) { this.initial = value; } }, View: 'AnimatedView',
+        timing: (value, options) => ({ start: callback => { animations.push(options); finishAnimation = callback; }, stop() {} }),
+        loop: () => { throw new Error('Progress must not loop'); },
+      },
+    },
+    '@/components/themed-text': { ThemedText: 'ThemedText' }, '@/hooks/use-theme': { useTheme: () => theme },
+    './pdf-canvas': { default: 'PdfCanvas' }, './device-files': {}, './ui': { DocumentStatus: 'DocumentStatus' },
+    './service': { signedDocumentUrl: () => signed },
+  });
+  const root = mount(DocumentPdfPreview, { userId: 'owner', file: { id: 'pdf', mime_type: 'application/pdf', file_size_bytes: 1000 }, zoom: false });
+  const attemptElement = root.render();
+  const attempt = mount(attemptElement.type, attemptElement.props);
+  let preview = attempt.render();
+  const overlay = tree => tree.props.children[1];
+  const barOf = tree => {
+    const [label, bar] = overlay(tree).props.children;
+    assert.equal(label.props.children, 'Loading PDF…');
+    return bar;
+  };
+  let bar = barOf(preview);
+  assert.equal(bar.props.percent, 5);
+  const loadingBar = mount(bar.type, bar.props);
+  let renderedBar = loadingBar.render();
+  assert.equal(renderedBar.props.accessibilityRole, 'progressbar');
+  assert.equal(renderedBar.props.children.type, 'AnimatedView');
+  assert.equal(renderedBar.props.children.props.style[0].transformOrigin, 'left center');
+  assert.equal(renderedBar.props.children.props.style[1].transform[0].scaleX.initial, 0);
+  assert.equal(animations[0].toValue, 0.05);
+  finishSigning('private-pdf');
+  await new Promise(setImmediate);
+  preview = attempt.render();
+  const canvas = preview.props.children[0];
+  assert.equal(canvas.props.density, 3);
+  assert.equal(barOf(preview).props.percent, 12);
+  await canvas.props.onProgress('transfer', 500, 1000);
+  bar = barOf(attempt.render());
+  assert.equal(bar.props.percent, 50);
+  renderedBar = loadingBar.render(bar.props);
+  assert.equal(renderedBar.props.accessibilityValue.now, 50);
+  assert.equal(animations.at(-1).toValue, 0.5);
+  assert.equal(animations.at(-1).useNativeDriver, true);
+  await canvas.props.onProgress('transfer', 1000, 1000);
+  assert.equal(barOf(attempt.render()).props.percent, 85);
+  await canvas.props.onProgress('transfer', 0, 1000);
+  assert.equal(barOf(attempt.render()).props.percent, 85);
+  await canvas.props.onProgress('parse');
+  assert.equal(barOf(attempt.render()).props.percent, 90);
+  await canvas.props.onProgress('page');
+  assert.equal(barOf(attempt.render()).props.percent, 95);
+  await canvas.props.onReady();
+  bar = barOf(attempt.render());
+  assert.equal(bar.props.percent, 100);
+  loadingBar.render(bar.props);
+  assert.equal(animations.at(-1).toValue, 1);
+  finishAnimation({ finished: false });
+  assert.equal(barOf(attempt.render()).props.percent, 100);
+  finishAnimation({ finished: true });
+  assert.equal(overlay(attempt.render()), false);
+  loadingBar.cleanup();
+  attempt.cleanup();
+  root.cleanup();
 });

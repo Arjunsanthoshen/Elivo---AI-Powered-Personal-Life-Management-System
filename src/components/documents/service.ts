@@ -26,19 +26,41 @@ const fieldColumns = 'id,document_id,field_name,field_value,normalized_value,con
 export function objectPath(userId: string, id: string, mime: DocumentDraft['mimeType'], category?: string) {
   return `${userId}/${category === 'Health' ? 'health' : 'vault'}/${id}.${mimeExtensions[mime]}`;
 }
+function isOwnedPath(userId: string, path: string) {
+  return typeof path === 'string' && path.startsWith(`${userId}/`) && path.split('/').every(part => part && part !== '..' && part !== '.');
+}
 function checkPath(userId: string, path: string) {
-  if (!path.startsWith(`${userId}/`) || path.split('/').some(part => part === '..' || part === '.')) throw new Error('Document storage path is unavailable.');
+  if (!isOwnedPath(userId, path)) throw new Error('Document storage path is unavailable.');
 }
 function bucket() { return supabase.storage.from(DOCUMENT_BUCKET); }
+// Only display metadata with a real object in the owner's private storage.
+// List each referenced folder once, rather than signing or downloading every file.
+async function storageBackedDocuments(userId: string, rows: DocumentRow[]) {
+  const owned = rows.filter(row => row.owner_user_id === userId && isOwnedPath(userId, row.storage_path));
+  const folders = new Set(owned.map(row => row.storage_path.slice(0, row.storage_path.lastIndexOf('/'))));
+  const storedPaths = new Set<string>();
+  const pageSize = 100;
+  for (const folder of folders) {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await bucket().list(folder, { limit: pageSize, offset, sortBy: { column: 'name', order: 'asc' } });
+      if (error) throw error; // An unsuccessful request cannot establish that files are missing.
+      for (const entry of data) {
+        if (entry.id && entry.metadata?.size !== 0) storedPaths.add(`${folder}/${entry.name}`);
+      }
+      if (data.length < pageSize) break;
+    }
+  }
+  return owned.filter(row => storedPaths.has(row.storage_path)).map(displayFile);
+}
 export async function listDocuments(userId: string): Promise<VaultFile[]> {
-  const files: VaultFile[] = [];
+  const rows: DocumentRow[] = [];
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await supabase.from('documents').select(columns).eq('owner_user_id', userId)
       .order('uploaded_at', { ascending: false }).order('id').range(offset, offset + pageSize - 1);
     if (error) throw error;
-    files.push(...(data as DocumentRow[]).map(displayFile));
-    if (data.length < pageSize) return files;
+    rows.push(...data as DocumentRow[]);
+    if (data.length < pageSize) return storageBackedDocuments(userId, rows);
   }
 }
 export async function getDocument(userId: string, id: string): Promise<VaultFile | null> {
@@ -59,10 +81,22 @@ export async function uploadDocument(userId: string, id: string, draft: Document
   if (previous) return previous;
   const { error: uploadError } = await bucket().upload(storagePath, bytes, { contentType: draft.mimeType, upsert: false, cacheControl: '0' });
   if (uploadError) {
-    if (uploadError.name === 'StorageUnknownError' || ('status' in uploadError && Number(uploadError.status) >= 500)) throw new UnconfirmedDocumentOperation();
-    // An earlier interrupted attempt can have uploaded the file, while its row is still unknown.
-    if (('status' in uploadError && Number(uploadError.status) === 409) || ('code' in uploadError && ['Duplicate', 'ResourceAlreadyExists', 'KeyAlreadyExists'].includes(String(uploadError.code)))) throw new UnconfirmedDocumentOperation();
-    throw uploadError;
+    const uncertain = uploadError.name === 'StorageUnknownError' || ('status' in uploadError && Number(uploadError.status) >= 500);
+    const duplicate = ('status' in uploadError && Number(uploadError.status) === 409) || ('code' in uploadError && ['Duplicate', 'ResourceAlreadyExists', 'KeyAlreadyExists'].includes(String(uploadError.code)));
+    if (!uncertain && !duplicate) throw uploadError;
+    // Storage may have committed the bytes before a previous metadata insert
+    // failed. Confirm the original bytes before reusing the same object path.
+    try {
+      const { data: stored, error } = await bucket().download(storagePath);
+      if (error || !stored) throw new UnconfirmedDocumentOperation();
+      const existingBytes = new Uint8Array(await stored.arrayBuffer());
+      const selectedBytes = new Uint8Array(bytes);
+      if (existingBytes.length !== selectedBytes.length || !existingBytes.every((byte, index) => byte === selectedBytes[index])) {
+        throw new UnconfirmedDocumentOperation();
+      }
+    } catch {
+      throw new UnconfirmedDocumentOperation();
+    }
   }
   const { data, error, status } = await supabase.from('documents').insert({
     id, owner_user_id: userId, family_profile_id: draft.familyProfileId || null,

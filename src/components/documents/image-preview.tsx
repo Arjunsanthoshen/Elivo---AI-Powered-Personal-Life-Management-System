@@ -1,8 +1,11 @@
 import { Image } from 'expo-image';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, StyleSheet, View } from 'react-native';
+import type { File } from 'expo-file-system';
 import { useTheme } from '@/hooks/use-theme';
+import type { VaultFile } from './data';
+import { downloadLocalDocument } from './device-files';
 import { PREVIEW_SECONDS, signedDocumentUrl } from './service';
 import { DocumentStatus } from './ui';
 
@@ -14,10 +17,9 @@ type PreviewResult = {
   error?: string;
 };
 
-export function DocumentImagePreview({ userId, documentId, name, zoom }: {
+export function DocumentImagePreview({ userId, file, zoom }: {
   userId: string;
-  documentId: string;
-  name: string;
+  file: VaultFile;
   zoom: boolean;
 }) {
   const theme = useTheme();
@@ -26,18 +28,35 @@ export function DocumentImagePreview({ userId, documentId, name, zoom }: {
   const { generation, automaticRetry } = request;
   const preview = result?.generation === generation ? result : undefined;
   const expiresAt = preview?.error ? undefined : preview?.expiresAt;
+  const { id: documentId, file_size_bytes, mime_type } = file;
 
   useEffect(() => {
     if (!userId || !documentId) return;
     let active = true;
+    let local: File | undefined;
+    const controller = new AbortController();
     const requestedAt = Date.now();
-    void signedDocumentUrl(userId, documentId).then(url => {
-      if (active) setResult({ generation, url, expiresAt: requestedAt + PREVIEW_SECONDS * 1000 });
-    }, () => {
-      if (active) setResult({ generation, error: 'Couldn’t retrieve this image. The file may be unavailable.' });
-    });
-    return () => { active = false; };
-  }, [userId, documentId, generation, setResult]);
+    async function load() {
+      try {
+        let url = await signedDocumentUrl(userId, documentId);
+        if (!active) return;
+        if (Platform.OS !== 'web') {
+          local = await downloadLocalDocument({ file_size_bytes, mime_type }, url, controller.signal);
+          if (!active) { if (local.exists) local.delete(); return; }
+          url = local.uri;
+        }
+        setResult({ generation, url, expiresAt: requestedAt + PREVIEW_SECONDS * 1000 });
+      } catch {
+        if (active) setResult({ generation, error: 'Couldn’t retrieve this image. The file may be unavailable.' });
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+      if (local?.exists) local.delete();
+    };
+  }, [userId, documentId, file_size_bytes, mime_type, generation]);
 
   useFocusEffect(useCallback(() => {
     if (expiresAt === undefined) return;
@@ -51,15 +70,13 @@ export function DocumentImagePreview({ userId, documentId, name, zoom }: {
       if (state === 'active') renewIfExpired();
     });
     return () => subscription.remove();
-  }, [expiresAt, generation, setRequest]));
+  }, [expiresAt, generation]));
 
   function retry(automatic: boolean) {
     setRequest(current => current.generation === generation ? { generation: generation + 1, automaticRetry: automatic } : current);
   }
 
   function handleImageError() {
-    // A failed image request can be caused by an expired signed URL. Renew it
-    // once before showing Retry, and allow a new renewal after a successful load.
     if (!automaticRetry || preview?.loaded) retry(true);
     else setResult(current => current?.generation === generation ? { generation, error: 'The image could not be loaded. Try again.' } : current);
   }
@@ -71,8 +88,9 @@ export function DocumentImagePreview({ userId, documentId, name, zoom }: {
         source={{ uri: preview.url }}
         contentFit={zoom ? 'cover' : 'contain'}
         cachePolicy="none"
+        allowDownscaling
         style={StyleSheet.absoluteFill}
-        accessibilityLabel={name}
+        accessibilityLabel={file.name}
         onLoad={() => setResult(current => current?.generation === generation && !current.error ? { ...current, loaded: true } : current)}
         onError={handleImageError}
       />}

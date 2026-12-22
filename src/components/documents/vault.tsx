@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useSession } from '@/auth/session';
 import { createRecoveryJournal } from './recovery';
 import type { DocumentDraft, VaultFile } from './data';
-import { deleteDocumentRow, editDocument, listDocuments, objectPath, removeUnreferencedObject, UnconfirmedDocumentOperation, uploadDocument } from './service';
+import { deleteDocumentRow, editDocument, listDocuments, removeUnreferencedObject, UnconfirmedDocumentOperation, uploadDocument } from './service';
 
 type VaultState = {
   files: VaultFile[]; loading: boolean; refreshing: boolean; error?: string;
@@ -101,21 +101,18 @@ export function VaultProvider({ children }: PropsWithChildren) {
   return (
     <VaultContext.Provider value={{ files, loading, refreshing, error, busy, cleanupPending, version, refresh, retryCleanup,
       upload: (draft, bytes, id = randomUUID()) => mutate(async () => {
-        const path = objectPath(userId, id, draft.mimeType, draft.category);
-        await journal.register(path);
-        try {
-          const file = await uploadDocument(userId, id, draft, bytes);
-          if (alive.current) setFiles(current => [file, ...current.filter(item => item.id !== file.id)]);
-          await finish(path);
-          return file;
-        } catch (err) { await finish(path, err instanceof UnconfirmedDocumentOperation); throw err; }
+        // A successful storage upload remains recoverable even if its metadata
+        // write fails. Never schedule an upload for deletion on failure.
+        const file = await uploadDocument(userId, id, draft, bytes);
+        if (alive.current) setFiles(current => [file, ...current.filter(item => item.id !== file.id)]);
+        return file;
       }),
       edit: (id, title, category) => mutate(async () => {
         const file = await editDocument(userId, id, title, category);
         if (alive.current) setFiles(current => current.map(item => item.id === id ? file : item));
       }),
       remove: file => mutate(async () => {
-        await journal.register(file.storage_path);
+        await journal.registerDeletion(file.storage_path);
         try {
           await deleteDocumentRow(userId, file.id, file.storage_path);
           if (alive.current) setFiles(current => current.filter(item => item.id !== file.id));

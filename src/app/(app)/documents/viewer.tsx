@@ -10,6 +10,7 @@ import { downloadDocumentFile, openDocumentFile, shareDocumentFile } from '@/com
 import { fileType } from '@/components/documents/file-type';
 import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { DocumentImagePreview } from '@/components/documents/image-preview';
+import { DocumentPdfPreview } from '@/components/documents/pdf-preview';
 import { signedDocumentUrl } from '@/components/documents/service';
 import { CategoryPicker, DocumentStatus, icons } from '@/components/documents/ui';
 import { useVault } from '@/components/documents/vault';
@@ -68,7 +69,8 @@ export default function Viewer() {
   const theme = useTheme();
   const card = useCardStyle();
   const format = fileType(file?.mime_type, file?.name, file?.storage_path);
-  const image = file?.mime_type.startsWith('image/');
+  const image = format.kind === 'image';
+  const pdf = format.kind === 'pdf';
   const closeMenu = useCallback(() => setMenuOpen(false), [setMenuOpen]);
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
 
@@ -135,15 +137,16 @@ export default function Viewer() {
             {actionNotice && <ThemedText type="small" accessibilityLiveRegion="polite" themeColor="success">{actionNotice}</ThemedText>}
             {!panel && actionError && <ThemedText themeColor="error" type="small" accessibilityRole="alert">{actionError}</ThemedText>}
           </View>}
-          {image ? (
+          {image || pdf ? (
             <View style={[styles.preview, { backgroundColor: theme.backgroundElement, borderColor: theme.divider }]}>
-              <DocumentImagePreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} documentId={current.id} name={current.name} zoom={zoom} />
+              {pdf ? <DocumentPdfPreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} file={current} zoom={zoom} />
+                : <DocumentImagePreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} file={current} zoom={zoom} />}
               <View style={[styles.viewerControls, { backgroundColor: theme.card, borderColor: theme.divider }]}>
                 <Pressable accessibilityRole="button" accessibilityLabel="Open document" disabled={disabled} onPress={() => void performFileAction('open')} style={[styles.openControl, disabled && { opacity: 0.5 }]}>
                   <Glyph ios="arrow.up.right.square" icon="open_in_new" size={20} color={theme.accent} />
                   <ThemedText type="smallBold" themeColor="accent">Open</ThemedText>
                 </Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel={zoom ? 'Reset zoom' : 'Zoom image'} accessibilityState={{ selected: zoom }} onPress={() => setZoom(!zoom)} style={styles.control}>
+                <Pressable accessibilityRole="button" accessibilityLabel={zoom ? 'Reset zoom' : pdf ? 'Zoom PDF' : 'Zoom image'} accessibilityState={{ selected: zoom }} onPress={() => setZoom(!zoom)} style={styles.control}>
                   <Glyph ios={zoom ? 'minus.magnifyingglass' : 'plus.magnifyingglass'} icon={zoom ? 'zoom_out' : 'zoom_in'} size={24} color={theme.icon} />
                 </Pressable>
               </View>
@@ -157,7 +160,7 @@ export default function Viewer() {
             </View>
           )}
           <View style={[styles.metadata, { borderColor: theme.divider }]}>
-            {image && <FileTypeIcon mimeType={current.mime_type} name={current.name} storagePath={current.storage_path} />}
+            {(image || pdf) && <FileTypeIcon mimeType={current.mime_type} name={current.name} storagePath={current.storage_path} />}
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <ThemedText type="smallBold">{format.label} · {current.category} · {current.size}</ThemedText>
               <ThemedText themeColor="textSecondary" style={Typography.caption}>Uploaded {formatUploaded(current.uploaded_at)} · {statusLabel(current.processing_status)}</ThemedText>

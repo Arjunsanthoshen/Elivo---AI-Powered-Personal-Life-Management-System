@@ -1,6 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths, type DownloadProgress } from 'expo-file-system';
 import { copyAsync } from 'expo-file-system/legacy';
 import { randomUUID } from 'expo-crypto';
 import * as Sharing from 'expo-sharing';
@@ -97,51 +97,97 @@ export async function readPickedFile(file: PickedFile) {
   if (issue) throw new Error(issue);
   return bytes;
 }
-function extension(file: VaultFile) { return mimeExtensions[file.mime_type as SupportedMime] ?? 'file'; }
-async function withLocalFile<T>(file: VaultFile, url: string, action: (local: File) => Promise<T>): Promise<T> {
+type DocumentContent = Pick<VaultFile, 'mime_type' | 'file_size_bytes'>;
+function extension(file: DocumentContent) { return mimeExtensions[file.mime_type as SupportedMime] ?? 'file'; }
+export function verifyDownloadSize(file: DocumentContent, size: number) {
+  if (!Number.isFinite(size) || size <= 0 || (file.file_size_bytes && size !== file.file_size_bytes)) {
+    throw new Error('The downloaded document is empty or incomplete.');
+  }
+}
+
+export async function downloadLocalDocument(file: DocumentContent, url: string, signal?: AbortSignal, onProgress?: (progress: DownloadProgress) => void): Promise<File> {
   const local = new File(Paths.cache, `elivo-${randomUUID()}.${extension(file)}`);
   try {
-    await File.downloadFileAsync(url, local);
-    return await action(local);
-  } finally { if (local.exists) local.delete(); }
+    await File.downloadFileAsync(url, local, { signal, onProgress });
+    verifyDownloadSize(file, local.size);
+    return local;
+  } catch (error) {
+    if (local.exists) local.delete();
+    throw error;
+  }
 }
+
+async function withLocalFile<T>(file: VaultFile, url: string, action: (local: File) => Promise<T>): Promise<T> {
+  const local = await downloadLocalDocument(file, url);
+  try { return await action(local); }
+  finally { if (local.exists) local.delete(); }
+}
+
 export async function downloadDocumentFile(file: VaultFile, url: string): Promise<boolean> {
   if (Platform.OS === 'web') {
-    await Linking.openURL(url);
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error('The document could not be downloaded.');
+    const blob = await response.blob();
+    verifyDownloadSize(file, blob.size);
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = documentDownloadName(file);
+    document.body.appendChild(link);
+    try { link.click(); }
+    finally {
+      link.remove();
+      // Give browsers time to start reading the Blob before releasing it.
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
     return true;
   }
   return withLocalFile(file, url, async local => {
     const name = documentDownloadName(file);
     const mimeType = file.mime_type || 'application/octet-stream';
-    let destination: File;
-    if (Platform.OS === 'android') {
-      // The system Save As picker grants access to a new file in the user's chosen location.
-      const result = await IntentLauncher.startActivityAsync('android.intent.action.CREATE_DOCUMENT', {
-        category: 'android.intent.category.OPENABLE',
-        type: mimeType,
-        extra: { 'android.intent.extra.TITLE': name },
-        flags: 3,
-      });
-      if (result.resultCode === IntentLauncher.ResultCode.Canceled) return false;
-      if (result.resultCode !== IntentLauncher.ResultCode.Success || !result.data) throw new Error('No save location selected.');
-      destination = new File(result.data);
-    } else {
-      let directory: Directory;
-      try { directory = await Directory.pickDirectoryAsync(); }
-      catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_FILE_PICKING_CANCELLED') return false;
-        throw error;
-      }
-      const existing = new Set(directory.list().map(entry => entry.name.toLowerCase()));
-      const dot = name.lastIndexOf('.');
-      let availableName = name;
-      for (let index = 2; existing.has(availableName.toLowerCase()); index++) {
-        availableName = `${name.slice(0, dot)} (${index})${name.slice(dot)}`;
-      }
-      destination = directory.createFile(availableName, mimeType);
+    // The Android intent launcher serializes its result as an Intent string,
+    // which may redact the content URI. FileSystem's picker returns the actual
+    // directory with the provider's read/write grant on both platforms.
+    let directory: Directory;
+    try { directory = await Directory.pickDirectoryAsync(); }
+    catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && ['ERR_FILE_PICKING_CANCELLED', 'ERR_PICKER_CANCELLED'].includes(String(error.code))) return false;
+      throw error;
     }
+    const existing = new Set(directory.list().map(entry => entry.name.toLowerCase()));
+    const dot = name.lastIndexOf('.');
+    let availableName = name;
+    for (let index = 2; existing.has(availableName.toLowerCase()); index++) {
+      availableName = `${name.slice(0, dot)} (${index})${name.slice(dot)}`;
+    }
+    const destination = directory.createFile(availableName, mimeType);
     try {
-      await destination.write(await local.bytes());
+      const sourceHash = await local.digest('SHA-256');
+      if (!sourceHash) throw new Error('The downloaded document is incomplete.');
+      try {
+        const input = local.open(FileMode.ReadOnly);
+        try {
+          const output = destination.open(FileMode.Truncate);
+          try {
+            let remaining = local.size;
+            while (remaining > 0) {
+              const bytes = await input.readBytes(Math.min(256 * 1024, remaining));
+              if (!bytes.length || bytes.length > remaining) throw new Error('Incomplete cached document.');
+              await output.writeBytes(bytes);
+              remaining -= bytes.length;
+            }
+          } finally { output.close(); }
+        } finally { input.close(); }
+        if (await destination.digest('SHA-256') !== sourceHash) throw new Error('The saved document is incomplete.');
+      } catch {
+        // Some cloud document providers only support streams, not file handles.
+        // Native base64 decoding is a fallback for the same newly created file.
+        const contents = await local.base64();
+        const padding = contents.endsWith('==') ? 2 : contents.endsWith('=') ? 1 : 0;
+        if (!contents || contents.length / 4 * 3 - padding !== local.size) throw new Error('The downloaded document is incomplete.');
+        await destination.write(contents, { encoding: 'base64' });
+        if (await destination.digest('SHA-256') !== sourceHash) throw new Error('The saved document is incomplete.');
+      }
     } catch (error) {
       // Only the newly created destination is eligible for cleanup.
       try { destination.delete(); } catch { /* The provider may deny deletion. */ }
