@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +14,8 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    document_gemini_mode: Literal["disabled", "synthetic", "paid"] = "disabled"
+    document_gemini_synthetic_sha256: str = ""
 
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
     cors_origins: str = "*"

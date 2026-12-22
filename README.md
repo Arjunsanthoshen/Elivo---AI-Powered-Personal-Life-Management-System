@@ -116,3 +116,36 @@ ELIVO_LIVE_EXTRACTION_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_documen
 ```
 
 The test requires network access and the existing backend Supabase configuration. It cleans up its own fixtures.
+
+### Structured document intelligence (Part 2)
+
+The authenticated `POST /api/documents/{document_id}/analyze` endpoint reads the
+private page text from Part 1. It requires a completed document and uses the
+configured `GEMINI_API_KEY` and `GEMINI_MODEL`. It saves a pending
+`document_classification` field and supported, source-grounded values in
+`document_fields`. Each row has a page number. The user's Vault category and
+existing reviewed fields are preserved. Repeating a completed analysis returns
+the existing fields. During analysis the document status is temporarily
+`processing`; after success or an API failure it returns to `completed` so
+the saved page text remains available. Retry the analysis endpoint after a
+transient failure.
+
+The new stage is disabled by default. Google restricts submission of sensitive,
+confidential and personal information to its unpaid Gemini service. For
+development using the free tier, set `DOCUMENT_GEMINI_MODE=synthetic` and
+provide a comma-separated list of approved synthetic text SHA-256 digests in
+`DOCUMENT_GEMINI_SYNTHETIC_SHA256`. The digest is computed by
+`app.services.document_intelligence.synthetic_digest(pages)` from the exact
+page-text payload, including page numbers. Use only fictional fixtures.
+`DOCUMENT_GEMINI_MODE=paid` is reserved for deployments where the operator has
+verified paid-service eligibility and the applicable data-processing terms.
+See [Gemini API terms](https://ai.google.dev/gemini-api/terms).
+
+Run the opt-in end-to-end test from the repository root. It creates only
+fictional invoice and education certificate text, authorizes that exact text in memory, uses disposable
+Supabase accounts, and removes the test records and storage artifacts.
+
+```bash
+cd backend
+ELIVO_LIVE_INTELLIGENCE_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_document_intelligence.py
+```
