@@ -58,7 +58,7 @@ Use `useAppearance()` from `@/hooks/use-theme` for the resolved `scheme` (light 
 
 ## Document Vault
 
-The Vault uses the existing private Supabase `documents` bucket and `public.documents` metadata table. Set the backend's `SUPABASE_HEALTH_BUCKET=documents` so the health module uses the same bucket. The app uses the publishable key with the signed-in user's JWT. New uploads use `<user-id>/vault/<uuid>.<extension>` or `<user-id>/health/<uuid>.<extension>` for health reports. New records start as `uploaded`; the Vault does not invoke document extraction.
+The Vault uses the existing private Supabase `documents` bucket and `public.documents` metadata table. Set the backend's `SUPABASE_HEALTH_BUCKET=documents` so the health module uses the same bucket. The app uses the publishable key with the signed-in user's JWT. New uploads use `<user-id>/vault/<uuid>.<extension>` or `<user-id>/health/<uuid>.<extension>` for health reports. New records start as `uploaded`; the Vault starts document text extraction and eligible structured analysis.
 
 PDF and supported image files up to 10 MB can be picked on-device. Images are previewed with a short-lived signed URL; PDFs open in the system document viewer or browser. Native downloads and sharing use temporary cache files. Android needs a compatible installed PDF viewer to open a PDF directly.
 
@@ -149,3 +149,128 @@ Supabase accounts, and removes the test records and storage artifacts.
 cd backend
 ELIVO_LIVE_INTELLIGENCE_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_document_intelligence.py
 ```
+
+### Mobile document processing (Part 3)
+
+Document Vault uploads now start authenticated text extraction automatically, then
+structured analysis when the backend confirms eligibility. The review screen
+shows the actual stage, a two-stage progress indicator, and retry actions.
+The original file is available even when either stage fails. The app uses
+`EXPO_PUBLIC_API_URL` (shared with Food Analysis) and the logged-in user's
+Supabase access token. Processing continues when navigating between app screens.
+After closing the app, open the document's review screen to check server status
+and continue or retry unfinished work.
+
+#### Test on a physical Android phone using fictional data
+
+1. On the computer, from the repository root, create a synthetic PDF and print
+   the exact digest for its page text.
+
+   ```bash
+   cd backend
+   ../.venv/bin/python - <<'PY'
+   import pymupdf
+   from pathlib import Path
+   from app.services.text_extraction import extract_pages
+   from app.services.document_intelligence import synthetic_digest
+
+   with pymupdf.open() as doc:
+       doc.new_page().insert_text((40, 50), "SYNTHETIC IDENTITY DOCUMENT\nFull Name: Fictional Placeholder\nCity: Imaginary City\nDocument Number: TEST-000", fontsize=14)
+       data = doc.tobytes()
+   Path("/tmp/elivo-synthetic-identity.pdf").write_bytes(data)
+   print("Synthetic digest:", synthetic_digest(extract_pages(data, "application/pdf")))
+   PY
+   ```
+
+2. In `backend/.env`, use the existing values for this Supabase project and
+   Gemini account. The backend requires these settings (replace placeholders).
+
+   ```dotenv
+   SUPABASE_URL=https://<project-ref>.supabase.co
+   SUPABASE_ANON_KEY=<Supabase publishable key>
+   SUPABASE_SERVICE_ROLE_KEY=<server-only service-role key>
+   SUPABASE_HEALTH_BUCKET=documents
+   SUPABASE_FOOD_BUCKET=food-logs
+   GEMINI_API_KEY=<server-only Gemini API key>
+   GEMINI_MODEL=gemini-3.5-flash-lite
+   DOCUMENT_GEMINI_MODE=synthetic
+   DOCUMENT_GEMINI_SYNTHETIC_SHA256=<printed digest>
+   MAX_UPLOAD_BYTES=10485760
+   ```
+
+   The same document privacy gate applies to the legacy Health report parser.
+   Keep real personal and medical documents out of free-tier Gemini testing.
+3. Start FastAPI from the `backend` directory.
+
+   ```bash
+   ../.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+   ```
+
+4. Connect the Android phone and computer to the same trusted Wi-Fi. Run
+   `hostname -I` on the computer and use its Wi-Fi LAN IPv4 address in the
+   root `.env` (for example, `192.168.1.23`).
+
+   ```dotenv
+   EXPO_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+   EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<Supabase publishable key>
+   EXPO_PUBLIC_API_URL=http://192.168.1.23:8000
+   ```
+
+   Open `http://192.168.1.23:8000/health` in the phone browser using your
+   actual IP. Expect `{"status":"ok"}`. If unreachable, check the firewall
+   and Wi-Fi connection. On an Android emulator use `http://10.0.2.2:8000`.
+   Use HTTPS for a deployed backend. Gemini and Supabase service-role keys
+   belong only in `backend/.env`.
+5. From the project root, run `npm ci` if dependencies are missing, then
+   `npx expo start`. Scan the QR code using Expo Go on Android. Fully reload
+   after changing the API URL.
+6. Copy the synthetic PDF to the phone, sign in to a test Elivo account,
+   choose Document Vault → Add Document, and upload it. The existing Extracted
+   Information screen should show extraction, analysis, and the saved pending
+   fields with page references.
+7. Edit one value, verify it, reject another, then Save Review. Open Personal
+   Profile to check the detected suggestions. Profile updates require explicit
+   approval.
+8. To test privacy, switch the backend to `DOCUMENT_GEMINI_MODE=disabled`,
+   restart it, and upload the same fictional PDF as a new document. Text should be saved with
+   analysis unavailable. Restore the approved synthetic configuration, then
+   open the review and choose Check availability to continue eligible analysis.
+   To test connectivity, stop the backend before upload. The file should remain
+   in the Vault and Retry Processing should work once the backend is reachable.
+
+The live mobile-service integration test uses real HTTP requests from the
+TypeScript upload, processing and review services and disposable Supabase data.
+
+```bash
+cd backend
+ELIVO_LIVE_MOBILE_PROCESSING_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_mobile_document_processing.py
+```
+
+
+### Pipeline regression and limits (Part 4)
+
+The pipeline retains extracted text if structured analysis fails. Files exceeding
+100,000 serialized text characters are blocked before Gemini; split them into
+smaller documents for analysis. The extraction limits are 10 MiB per uploaded
+file, 200 PDF pages, and 40 million image pixels. HEIC/HEIF needs an optional
+decoder and is not currently supported by the backend OCR installation.
+
+The live resilience suite uses disposable accounts and synthetic documents.
+It exercises a real interrupted HTTP request, duplicate requests, a large JPG,
+200-page and oversized PDFs, simulated storage and Gemini outages, and retry.
+The live mobile-service suite also verifies review, Personal Profile suggestions,
+and the deletion of the source file, extracted JSON, and fields. The legacy
+Health privacy regression mocks Gemini and verifies the real database writes.
+
+```bash
+cd backend
+ELIVO_LIVE_RESILIENCE_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_pipeline_resilience.py
+ELIVO_LIVE_HEALTH_PRIVACY_TEST=1 PYTHONPATH=. ../.venv/bin/python tests/live_health_privacy.py
+```
+
+A client disconnect does not cancel a running server request. Reopen the review
+screen to check progress or retry. If the backend process is forcibly terminated
+mid-job, its existing database status may remain `processing`. The server has
+no durable queue or lease; an operator must confirm the original job has stopped
+before resetting that record. Automatic time-based resets could cause duplicate
+OCR or Gemini calls.

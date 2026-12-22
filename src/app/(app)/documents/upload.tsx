@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Pressable, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
 import { FormInput } from '@/components/form-input';
 import { categories, formatSize } from '@/components/documents/data';
@@ -65,7 +65,7 @@ export default function Upload() {
     <FormInput label="Document title" icon={icons.edit} value={title} onChangeText={setTitle} maxLength={200} editable={!disabled} />
     <CategoryPicker value={category} change={setCategory} disabled={disabled || !!params.familyProfileId} />
     {!!params.familyProfileId && <ThemedText type="small" themeColor="textSecondary">This report will be linked to the selected family profile.</ThemedText>}
-    {uploading && <ThemedText accessibilityLiveRegion="polite" themeColor="accent">Uploading file and saving document details…</ThemedText>}
+    {uploading && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator color={theme.accent} /><ThemedText accessibilityLiveRegion="polite" themeColor="accent" style={{ flex: 1 }}>Uploading file and saving document details…</ThemedText></View>}
     {!!error && <ThemedText accessibilityRole="alert" themeColor="error">{error}</ThemedText>}
   </DocumentScreen>;
 }

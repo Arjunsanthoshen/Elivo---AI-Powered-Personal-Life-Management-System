@@ -6,6 +6,14 @@ import { useEffect, useRef, useState } from 'react';
 
 type PdfProgress = (phase: 'transfer' | 'parse' | 'page', bytes?: number, total?: number) => Promise<void>;
 
+// Progress/ready/failure are UI notifications. A WebView can disappear while
+// a native action is in flight; its rejected reply must not escape as an
+// unhandled promise. Required byte-transfer actions still propagate failures.
+async function notifyNative(action: () => Promise<void>) {
+  try { await action(); }
+  catch { /* The native preview may have been disposed. */ }
+}
+
 async function fetchPdf(url: string, expectedSize: number, signal: AbortSignal, progress: PdfProgress) {
   const response = await fetch(url, { signal, cache: 'no-store' });
   if (!response.ok) throw new Error('PDF download failed.');
@@ -73,7 +81,7 @@ export default function PdfCanvas({ url, expectedSize, density, prepareLocal, re
     let active = true;
     let task: PDFDocumentLoadingTask | undefined;
     const report: PdfProgress = async (phase, bytes = 0, total = 0) => {
-      if (active) await actions.current.onProgress(phase, bytes, total);
+      if (active) await notifyNative(() => actions.current.onProgress(phase, bytes, total));
     };
     async function loadBytes() {
       // Expo Go's HTTP(S) DOM can fetch the signed document directly. Start the
@@ -86,12 +94,15 @@ export default function PdfCanvas({ url, expectedSize, density, prepareLocal, re
       }
       // Embedded file-origin WebViews use the private native download fallback.
       // Read three bounded chunks concurrently to reduce bridge round trips.
+      if (!active) throw new Error('PDF preview closed.');
       const { encodedLength, size, chunkSize } = await actions.current.prepareLocal();
+      if (!active) throw new Error('PDF preview closed.');
       const data = new Uint8Array(size);
       let position = 0;
       for (let offset = 0; offset < encodedLength && active; offset += chunkSize * 3) {
         const offsets = [offset, offset + chunkSize, offset + 2 * chunkSize].filter(value => value < encodedLength);
         const chunks = await Promise.all(offsets.map(value => actions.current.readChunk(value)));
+        if (!active) throw new Error('PDF preview closed.');
         for (const chunk of chunks) {
           if (!chunk) throw new Error('Incomplete PDF transfer.');
           const decoded = atob(chunk);
@@ -119,7 +130,7 @@ export default function PdfCanvas({ url, expectedSize, density, prepareLocal, re
         const document = await task.promise;
         if (active) { void report('page'); setPdf(document); }
       } catch {
-        if (active) void actions.current.onFailure();
+        if (active) void notifyNative(actions.current.onFailure);
       }
     }
     void load();
@@ -172,9 +183,9 @@ export default function PdfCanvas({ url, expectedSize, density, prepareLocal, re
         setPagePercent(70);
         task = page.render({ canvas: target, viewport });
         await task.promise;
-        if (active) { setPagePercent(100); setRendering(false); void actions.current.onReady(); }
+        if (active) { setPagePercent(100); setRendering(false); void notifyNative(actions.current.onReady); }
       } catch {
-        if (active) void actions.current.onFailure();
+        if (active) void notifyNative(actions.current.onFailure);
       }
     }
     void render();

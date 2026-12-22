@@ -9,23 +9,24 @@ import { useTheme } from '@/hooks/use-theme';
 import { categories, statusLabel, type VaultFile } from './data';
 import { fileType } from './file-type';
 import { FileTypeIcon } from './file-type-icon';
+import { isProcessing, processingLabel, type ProcessingState } from './processing';
 export { ModuleScreen as DocumentScreen, Icon, icons, styles } from '@/components/module-screen';
 
-export function FileRow({ file, onPress, onRemove }: {
+export function FileRow({ file, onPress, onRemove, processingState }: {
   file: Pick<VaultFile, 'category' | 'name' | 'size' | 'mime_type'> & Partial<Pick<VaultFile, 'processing_status' | 'storage_path'>>;
-  onPress?: () => void; onRemove?: () => void;
+  onPress?: () => void; onRemove?: () => void; processingState?: ProcessingState & { running?: boolean };
 }) {
   const card = useCardStyle();
   const theme = useTheme();
   const format = fileType(file.mime_type, file.name, file.storage_path);
-  const status = file.processing_status && statusLabel(file.processing_status);
-  const statusColor = file.processing_status === 'failed' ? theme.error : file.processing_status === 'processing' ? theme.info : theme.textSecondary;
+  const status = processingState ? processingLabel(processingState.stage) : file.processing_status && statusLabel(file.processing_status);
+  const statusColor = processingState?.error || processingState?.stage.endsWith('_failed') || file.processing_status === 'failed' ? theme.error : processingState?.running || isProcessing(processingState?.stage) || file.processing_status === 'processing' ? theme.info : theme.textSecondary;
   const content = <>
     <FileTypeIcon mimeType={file.mime_type} name={file.name} storagePath={file.storage_path} />
     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
       <ThemedText numberOfLines={2} style={[Typography.link, { lineHeight: 20 }]}>{file.name}</ThemedText>
       <ThemedText themeColor="textSecondary" style={Typography.compact}>{file.category} · {file.size} · {format.label}</ThemedText>
-      {status && <ThemedText style={[Typography.compact, { color: statusColor }]}>{status}</ThemedText>}
+      {status && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>{processingState?.running && <ActivityIndicator size="small" color={theme.accent} />}<ThemedText style={[Typography.compact, { color: statusColor, flexShrink: 1 }]}>{processingState?.error ? 'Processing needs attention' : status}</ThemedText></View>}
     </View>
     {onRemove ? <Pressable accessibilityRole="button" accessibilityLabel="Remove file" onPress={onRemove} style={[styles.center, { width: 40, height: 40 }]}><Icon name="plus" rotation={45} /></Pressable> : onPress && <Icon name="next" size={16} color="textSecondary" />}
   </>;

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useSession } from '@/auth/session';
 import { createRecoveryJournal } from './recovery';
 import type { DocumentDraft, VaultFile } from './data';
+import { getProcessingState, isProcessing, processDocument, type ProcessingState } from './processing';
 import { deleteDocumentRow, editDocument, listDocuments, removeUnreferencedObject, UnconfirmedDocumentOperation, uploadDocument } from './service';
 
 type VaultState = {
@@ -13,6 +14,9 @@ type VaultState = {
   upload: (draft: DocumentDraft, bytes: ArrayBuffer, id?: string) => Promise<VaultFile>;
   edit: (id: string, title: string, category: string) => Promise<void>;
   remove: (file: VaultFile) => Promise<boolean>;
+  processing: Record<string, ProcessingState & { running?: boolean }>;
+  startProcessing: (id: string) => void;
+  checkProcessing: (id: string) => void;
 };
 const VaultContext = createContext<VaultState | null>(null);
 
@@ -31,6 +35,9 @@ export function VaultProvider({ children }: PropsWithChildren) {
   const locked = useRef(false);
   const request = useRef(0);
   const loaded = useRef(false);
+  const [processing, setProcessing] = useState<VaultState["processing"]>({});
+  const jobs = useRef(new Map<string, AbortController>());
+  const checks = useRef(new Map<string, AbortController>());
 
   const refresh = useCallback(async () => {
     if (!userId || !alive.current) return;
@@ -47,6 +54,45 @@ export function VaultProvider({ children }: PropsWithChildren) {
       if (alive.current && current === request.current) { setLoading(false); setRefreshing(false); }
     }
   }, [userId]);
+
+  const startProcessing = useCallback((id: string) => {
+    if (!userId || !alive.current || jobs.current.has(id)) return;
+    checks.current.get(id)?.abort();
+    checks.current.delete(id);
+    const controller = new AbortController();
+    jobs.current.set(id, controller);
+    setProcessing(previous => ({ ...previous, [id]: { stage: previous[id]?.stage ?? 'uploaded', running: true } }));
+    void processDocument(userId, id, controller.signal, state => {
+      if (alive.current && !controller.signal.aborted) {
+        setProcessing(previous => ({ ...previous, [id]: { ...state, running: true } }));
+      }
+    }).finally(() => {
+      if (jobs.current.get(id) !== controller) return;
+      jobs.current.delete(id);
+      if (alive.current && !controller.signal.aborted) {
+        setProcessing(previous => ({ ...previous, [id]: { ...previous[id], running: false } }));
+        setVersion(value => value + 1);
+        void refresh();
+      }
+    });
+  }, [refresh, userId]);
+
+  const checkProcessing = useCallback((id: string) => {
+    if (!userId || !alive.current || jobs.current.has(id) || checks.current.has(id)) return;
+    const controller = new AbortController();
+    checks.current.set(id, controller);
+    void getProcessingState(userId, id, controller.signal).then(state => {
+      if (!alive.current || controller.signal.aborted) return;
+      setProcessing(previous => ({ ...previous, [id]: state }));
+      if (isProcessing(state.stage)) startProcessing(id);
+    }, error => {
+      if (alive.current && !controller.signal.aborted) {
+        setProcessing(previous => ({ ...previous, [id]: { stage: previous[id]?.stage ?? 'uploaded', error: error instanceof Error ? error.message : 'Could not check processing status.' } }));
+      }
+    }).finally(() => {
+      if (checks.current.get(id) === controller) checks.current.delete(id);
+    });
+  }, [startProcessing, userId]);
 
   const settleJournal = useCallback(async () => {
     try {
@@ -74,7 +120,13 @@ export function VaultProvider({ children }: PropsWithChildren) {
       void refresh();
       void retryCleanup();
     });
-    return () => { alive.current = false; };
+    const activeJobs = jobs.current, activeChecks = checks.current;
+    return () => {
+      alive.current = false;
+      activeJobs.forEach(controller => controller.abort());
+      activeChecks.forEach(controller => controller.abort());
+      activeJobs.clear(); activeChecks.clear();
+    };
   }, [refresh, retryCleanup]);
 
   async function mutate<T>(operation: () => Promise<T>) {
@@ -99,12 +151,15 @@ export function VaultProvider({ children }: PropsWithChildren) {
     }
   }
   return (
-    <VaultContext.Provider value={{ files, loading, refreshing, error, busy, cleanupPending, version, refresh, retryCleanup,
+    <VaultContext.Provider value={{ files, loading, refreshing, error, busy, cleanupPending, version, refresh, retryCleanup, processing, startProcessing, checkProcessing,
       upload: (draft, bytes, id = randomUUID()) => mutate(async () => {
         // A successful storage upload remains recoverable even if its metadata
         // write fails. Never schedule an upload for deletion on failure.
         const file = await uploadDocument(userId, id, draft, bytes);
-        if (alive.current) setFiles(current => [file, ...current.filter(item => item.id !== file.id)]);
+        if (alive.current) {
+          setFiles(current => [file, ...current.filter(item => item.id !== file.id)]);
+          startProcessing(file.id);
+        }
         return file;
       }),
       edit: (id, title, category) => mutate(async () => {
@@ -112,10 +167,16 @@ export function VaultProvider({ children }: PropsWithChildren) {
         if (alive.current) setFiles(current => current.map(item => item.id === id ? file : item));
       }),
       remove: file => mutate(async () => {
+        if (jobs.current.has(file.id)) throw new Error("Wait for processing to finish.");
+        checks.current.get(file.id)?.abort();
+        checks.current.delete(file.id);
         await journal.registerDeletion(file.storage_path, file.id);
         try {
           await deleteDocumentRow(userId, file.id, file.storage_path);
-          if (alive.current) setFiles(current => current.filter(item => item.id !== file.id));
+          if (alive.current) {
+            setFiles(current => current.filter(item => item.id !== file.id));
+            setProcessing(previous => { const next = { ...previous }; delete next[file.id]; return next; });
+          }
         } catch (err) { await finish(file.storage_path, file.id, err instanceof UnconfirmedDocumentOperation); throw err; }
         return finish(file.storage_path, file.id);
       }),

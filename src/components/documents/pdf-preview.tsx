@@ -38,7 +38,7 @@ function PdfLoadingBar({ percent, onComplete }: { percent: number; onComplete: (
 
 export function DocumentPdfPreview(props: { userId: string; file: VaultFile; zoom: boolean }) {
   const [attempt, setAttempt] = useState(0);
-  return <PdfPreviewAttempt key={attempt} {...props} retry={() => setAttempt(value => value + 1)} />;
+  return <PdfPreviewAttempt key={`${props.userId}/${props.file.id}/${props.file.storage_path}/${attempt}`} {...props} retry={() => setAttempt(value => value + 1)} />;
 }
 
 function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file: VaultFile; zoom: boolean; retry: () => void }) {
@@ -65,7 +65,8 @@ function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file
   }, [userId, id]);
 
   const reportProgress = useCallback(async (phase: 'transfer' | 'parse' | 'page', bytes = 0, total = 0) => {
-    if (controller.current?.signal.aborted) return;
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted) return;
     // Stage-based progress combines completed milestones with measured bytes.
     // Keep it monotonic even if direct loading falls back to the native path.
     const fraction = total > 0 ? Math.min(1, Math.max(0, bytes / total)) : 0;
@@ -79,6 +80,7 @@ function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file
     const signal = controller.current?.signal;
     if (!url || !signal || signal.aborted) throw new Error('PDF unavailable.');
     await reportProgress('transfer');
+    if (signal.aborted) throw new Error('PDF unavailable.');
     let encoded: string;
     let size: number;
     if (Platform.OS === 'web') {
@@ -89,26 +91,54 @@ function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file
       verifyDownloadSize({ file_size_bytes, mime_type }, size);
       encoded = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
+        const abort = () => reader.abort();
+        if (signal.aborted) { reject(new Error('PDF unavailable.')); return; }
+        signal.addEventListener('abort', abort, { once: true });
         reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = reject;
+        reader.onerror = () => reject(reader.error ?? new Error('Unable to read PDF.'));
+        reader.onabort = () => reject(new Error('PDF unavailable.'));
+        reader.onloadend = () => signal.removeEventListener('abort', abort);
         reader.readAsDataURL(blob);
       });
     } else {
       const local = await downloadLocalDocument({ file_size_bytes, mime_type }, url, signal, progress => {
         void reportProgress('transfer', progress.bytesWritten, progress.totalBytes > 0 ? progress.totalBytes : file_size_bytes ?? 0);
       });
-      try { size = local.size; encoded = await local.base64(); }
+      try {
+        if (signal.aborted) throw new Error('PDF unavailable.');
+        size = local.size;
+        encoded = await local.base64();
+      }
       finally { if (local.exists) local.delete(); }
     }
     if (!encoded || signal.aborted) throw new Error('PDF unavailable.');
     contents.current = encoded;
     await reportProgress('transfer', size, size);
+    if (signal.aborted) throw new Error('PDF unavailable.');
     return { encodedLength: encoded.length, size, chunkSize: CHUNK_SIZE };
   }, [url, file_size_bytes, mime_type, reportProgress]);
-  const readChunk = useCallback(async (offset: number) => contents.current?.slice(offset, offset + CHUNK_SIZE) ?? '', []);
-  const ready = useCallback(async () => { contents.current = undefined; setPercent(100); }, []);
-  const complete = useCallback(() => setLoaded(true), []);
-  const failed = useCallback(async () => { contents.current = undefined; setError(true); controller.current?.abort(); }, []);
+  const readChunk = useCallback(async (offset: number) => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted) return '';
+    return contents.current?.slice(offset, offset + CHUNK_SIZE) ?? '';
+  }, []);
+  const ready = useCallback(async () => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted) return;
+    contents.current = undefined;
+    setPercent(100);
+  }, []);
+  const complete = useCallback(() => {
+    const signal = controller.current?.signal;
+    if (signal && !signal.aborted) setLoaded(true);
+  }, []);
+  const failed = useCallback(async () => {
+    const abort = controller.current;
+    if (!abort || abort.signal.aborted) return;
+    abort.abort();
+    contents.current = undefined;
+    setError(true);
+  }, []);
   useEffect(() => {
     if (!url || loaded || error) return;
     const timeout = setTimeout(() => void failed(), 90_000);
@@ -120,7 +150,14 @@ function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file
       url={url} expectedSize={file_size_bytes ?? 0} density={density} prepareLocal={prepareLocal} readChunk={readChunk}
       onProgress={reportProgress} onReady={ready} onFailure={failed} zoom={zoom}
       background={theme.backgroundElement} color={theme.text} accent={theme.accent}
-      dom={{ style: { flex: 1 }, webviewDebuggingEnabled: false, onContentProcessDidTerminate: () => void failed(), onRenderProcessGone: () => void failed() }}
+      dom={{
+        // Expo SDK 58's native DOM bridge resolves view tags asynchronously.
+        // Its Android mount/unmount race can reject internal prop/action sends.
+        useExpoDOMWebView: Platform.OS !== 'android',
+        style: { flex: 1 }, webviewDebuggingEnabled: false,
+        onContentProcessDidTerminate: () => void failed(),
+        onRenderProcessGone: () => void failed(),
+      }}
     />}
     {!loaded && !error && <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center, { backgroundColor: theme.backgroundElement, gap: 12, padding: 24 }]}>
       <ThemedText type="smallBold" style={{ textAlign: 'center' }}>Loading PDF…</ThemedText>

@@ -14,6 +14,7 @@ import { DocumentPdfPreview } from '@/components/documents/pdf-preview';
 import { signedDocumentUrl } from '@/components/documents/service';
 import { CategoryPicker, DocumentStatus, icons } from '@/components/documents/ui';
 import { useVault } from '@/components/documents/vault';
+import { processingLabel } from '@/components/documents/processing';
 import { ViewerMenu, type ViewerAction } from '@/components/documents/viewer-menu';
 import { FormInput } from '@/components/form-input';
 import { ThemedText } from '@/components/themed-text';
@@ -55,8 +56,9 @@ export default function Viewer() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useSession();
   const userId = session?.user.id ?? '';
-  const { files, loading, error, refresh, busy, edit, remove } = useVault();
+  const { files, loading, error, refresh, busy, edit, remove, processing: processingStates, checkProcessing } = useVault();
   const file = files.find(item => item.id === id);
+  const processingState = processingStates[id];
   const [zoom, setZoom] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<'edit' | 'delete'>();
@@ -72,7 +74,7 @@ export default function Viewer() {
   const image = format.kind === 'image';
   const pdf = format.kind === 'pdf';
   const closeMenu = useCallback(() => setMenuOpen(false), [setMenuOpen]);
-  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+  useFocusEffect(useCallback(() => { void refresh(); if (id) checkProcessing(id); }, [refresh, checkProcessing, id]));
 
   if (!file) return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <ViewerHeader title="Document" />
@@ -119,10 +121,10 @@ export default function Viewer() {
     if (action === 'share' || action === 'download') void performFileAction(action);
     else if (action === 'review') router.push({ pathname: '/documents/review', params: { id: current.id } });
     else if (action === 'edit') { setTitle(current.name); setCategory(current.category); setPanel('edit'); }
-    else if (current.processing_status !== 'processing') setPanel('delete');
+    else if (current.processing_status !== 'processing' && !processingState?.running) setPanel('delete');
   }
   const disabled = busy || !!fileAction;
-  const processing = current.processing_status === 'processing';
+  const processing = current.processing_status === 'processing' || !!processingState?.running;
   const actionProgress = fileAction === 'open' ? 'Opening document…' : fileAction === 'share' ? 'Preparing to share…' : 'Downloading document…';
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
@@ -163,7 +165,8 @@ export default function Viewer() {
             {(image || pdf) && <FileTypeIcon mimeType={current.mime_type} name={current.name} storagePath={current.storage_path} />}
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <ThemedText type="smallBold">{format.label} · {current.category} · {current.size}</ThemedText>
-              <ThemedText themeColor="textSecondary" style={Typography.caption}>Uploaded {formatUploaded(current.uploaded_at)} · {statusLabel(current.processing_status)}</ThemedText>
+              <ThemedText themeColor="textSecondary" style={Typography.caption}>Uploaded {formatUploaded(current.uploaded_at)} · {processingState ? processingLabel(processingState.stage) : statusLabel(current.processing_status)}</ThemedText>
+              {processingState?.error && <ThemedText themeColor="error" style={Typography.caption}>Processing needs attention</ThemedText>}
               {!!current.family_profile_id && <ThemedText themeColor="textSecondary" style={Typography.caption}>Linked to a family profile</ThemedText>}
               {processing && <ThemedText themeColor="textSecondary" style={Typography.caption}>Wait for processing to finish before deleting.</ThemedText>}
             </View>

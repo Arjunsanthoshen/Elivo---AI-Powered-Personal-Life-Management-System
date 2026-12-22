@@ -1,5 +1,5 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, View } from 'react-native';
 import { useSession } from '@/auth/session';
 import { Button } from '@/components/button';
@@ -7,6 +7,7 @@ import { type DocumentField, type ReviewStatus } from '@/components/documents/da
 import { listDocumentFields, saveDocumentField } from '@/components/documents/service';
 import { DocumentScreen, DocumentStatus, FileRow, icons, styles } from '@/components/documents/ui';
 import { useVault } from '@/components/documents/vault';
+import { ProcessingCard } from '@/components/documents/processing-card';
 import { FormInput } from '@/components/form-input';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
@@ -18,12 +19,14 @@ function initial(field: DocumentField): Draft { return { value: field.normalized
 export default function Review() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useSession(); const userId = session?.user.id ?? '';
-  const { files, refresh } = useVault(); const file = files.find(item => item.id === id);
+  const { files, refresh, processing, startProcessing, checkProcessing, version } = useVault(); const file = files.find(item => item.id === id);
+  const processingState = processing[id];
   const [fields, setFields] = useState<DocumentField[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>(); const [saveError, setSaveError] = useState<string>();
   const [saving, setSaving] = useState(false); const lock = useRef(false); const generation = useRef(0);
+  const focused = useRef(false);
   const theme = useTheme(); const card = useCardStyle();
   const load = useCallback(async () => {
     const current = ++generation.current; setLoading(true); setError(undefined);
@@ -31,7 +34,16 @@ export default function Review() {
     catch { if (current === generation.current) setError('Couldn’t retrieve extracted information. Try again.'); }
     finally { if (current === generation.current) setLoading(false); }
   }, [id, userId]);
-  useFocusEffect(useCallback(() => { void refresh(); void load(); return () => { generation.current++; }; }, [load, refresh]));
+  useFocusEffect(useCallback(() => { if (id) checkProcessing(id); void refresh(); }, [checkProcessing, id, refresh]));
+  const analysisComplete = processingState?.stage === 'completed';
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    void load();
+    return () => { focused.current = false; generation.current++; };
+  }, [load]));
+  useEffect(() => {
+    if (focused.current) void load();
+  }, [load, version, analysisComplete]);
   const changes = fields.filter(field => drafts[field.id] && (drafts[field.id].value !== initial(field).value || drafts[field.id].status !== initial(field).status));
   const invalid = changes.some(field => drafts[field.id].status === 'verified' && !drafts[field.id].value.trim());
   function change(field: DocumentField, patch: Partial<Draft>) { setDrafts(previous => ({ ...previous, [field.id]: { ...(previous[field.id] ?? initial(field)), ...patch } })); }
@@ -53,12 +65,12 @@ export default function Review() {
     {!!changes.length && <Button label="Discard Unsaved Review Changes" variant="outline" disabled={saving} onPress={() => setDrafts({})} />}
     <Button label="Done" variant={changes.length ? 'outline' : 'primary'} disabled={saving || !!changes.length} onPress={() => router.dismissTo('/documents')} />
   </View>}>
-    {file && <FileRow file={file} />}
+    {file && <FileRow file={file} processingState={processingState} />}
+    <ProcessingCard state={processingState} onRetry={() => startProcessing(id)} />
     <DocumentStatus loading={loading} error={error} retry={() => void load()} />
     {!loading && !error && !fields.length && <View style={[card, { padding: 14, gap: 6 }]}>
-      <ThemedText type="smallBold">{file?.processing_status === 'processing' ? 'Processing in progress' : 'No extracted information available'}</ThemedText>
-      <ThemedText themeColor="textSecondary">{file?.processing_status === 'failed' ? 'Processing failed. Your uploaded file remains available.' : file?.processing_status === 'uploaded' ? 'Document uploaded. Extraction has not been performed.' : 'Extracted document fields will appear here when available.'}</ThemedText>
-      <Button label="Refresh" variant="outline" onPress={() => { void refresh(); void load(); }} />
+      <ThemedText type="smallBold">{processingState?.stage === 'completed' ? 'No additional extracted fields available' : 'Extracted information'}</ThemedText>
+      <ThemedText themeColor="textSecondary">Saved fields will appear here when analysis is complete.</ThemedText>
       {file && <Button label="View Document" variant="outline" onPress={() => router.push({ pathname: '/documents/viewer', params: { id } })} />}
     </View>}
     {fields.map(field => {

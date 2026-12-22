@@ -12,7 +12,7 @@ import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function DocumentList() {
-  const { files, loading, refreshing, error, refresh, cleanupPending, retryCleanup, busy } = useVault();
+  const { files, loading, refreshing, error, refresh, cleanupPending, retryCleanup, busy, processing, checkProcessing } = useVault();
   const [search, setSearch] = useState('');
   const { category } = useLocalSearchParams<{ category?: string }>();
   const [filter, setFilter] = useState<Filter>(filters.includes(category as Filter) ? category as Filter : 'All');
@@ -22,6 +22,13 @@ export default function DocumentList() {
   const card = useCardStyle();
   const results = filterFiles(files, search, filter, sort);
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+  // Resolve the first visible set of completed/processing rows after a
+  // restart. Bound concurrent requests so Vault browsing stays responsive.
+  useFocusEffect(useCallback(() => {
+    results.slice(0, 20)
+      .filter(file => !processing[file.id] && (file.processing_status === 'completed' || file.processing_status === 'processing'))
+      .slice(0, 4).forEach(file => checkProcessing(file.id));
+  }, [checkProcessing, processing, results]));
   function upload() { Keyboard.dismiss(); setFilter('All'); setSearch(''); router.push('/documents/upload'); }
   return <DocumentScreen hero="vault" compactHero refreshing={refreshing} onRefresh={() => void refresh()} floatingAction={
     <Pressable
@@ -46,7 +53,7 @@ export default function DocumentList() {
     <DocumentStatus loading={loading} error={error} retry={() => void refresh()} />
     {cleanupPending && <View style={[card, { padding: 12, gap: 8 }]}><ThemedText themeColor="warning">Some file cleanup is pending. Retry when connected.</ThemedText><Button label="Retry Cleanup" disabled={busy} variant="outline" onPress={() => void retryCleanup()} /></View>}
     <View style={{ gap: Spacing.two }}>
-      {results.map(file => <FileRow key={file.id} file={file} onPress={() => { Keyboard.dismiss(); router.push({ pathname: '/documents/viewer', params: { id: file.id } }); }} />)}
+      {results.map(file => <FileRow key={file.id} file={file} processingState={processing?.[file.id]} onPress={() => { Keyboard.dismiss(); router.push({ pathname: '/documents/viewer', params: { id: file.id } }); }} />)}
       {!loading && !error && !results.length && <View style={[card, { alignItems: 'center', padding: 24, gap: Spacing.two }]} accessibilityLiveRegion="polite">
         <Icon name="file" size={36} color="textSecondary" />
         <ThemedText style={Typography.heading}>{files.length ? 'No matching documents' : 'No documents yet'}</ThemedText>

@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Constants from 'expo-constants';
 import {
   createContext,
   useCallback,
@@ -9,6 +8,7 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { Platform } from 'react-native';
+import { API_BASE_URL } from '@/lib/api-url';
 
 import { useSession } from '@/auth/session';
 import {
@@ -20,25 +20,6 @@ import {
 } from '@/components/food/data';
 
 const GOAL_STORAGE_KEY = 'elivo.food.dailyGoal.v1';
-
-function resolveApiBaseUrl(): string {
-  const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
-
-  if (Platform.OS !== 'web') {
-    const hostUri = Constants.expoConfig?.hostUri;
-    const host = hostUri?.split(':')[0];
-    if (host && host !== 'localhost' && host !== '127.0.0.1') {
-      return `http://${host}:8000`;
-    }
-    if (Platform.OS === 'android') {
-      return 'http://10.0.2.2:8000';
-    }
-  }
-  return 'http://localhost:8000';
-}
-
-const API_BASE_URL = resolveApiBaseUrl();
 
 export type SelectedMealImage = {
   uri: string;

@@ -120,7 +120,7 @@ test('Vault upload control is a circular plus button with an accessible name', (
     '@/components/button': { Button: 'Button' },
     '@/components/documents/data': documentData,
     '@/components/documents/ui': { DocumentScreen: 'DocumentScreen', DocumentStatus: 'DocumentStatus', FileRow: 'FileRow', Icon: 'Icon', styles: { center: {} } },
-    '@/components/documents/vault': { useVault: () => ({ files: [], refresh: () => {} }) },
+    '@/components/documents/vault': { useVault: () => ({ files: [], processing: {}, checkProcessing: () => {}, refresh: () => {} }) },
     '@/components/form-input': { FormInput: 'FormInput' },
     '@/components/themed-text': { ThemedText: 'ThemedText' },
     '@/constants/theme': { Spacing: { two: 8 }, Typography: {} },
@@ -271,6 +271,7 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
     '@/auth/session': { useSession: () => ({ session: { user: { id: 'owner' } } }) },
     '@/components/button': { Button: 'Button' }, '@/components/dashboard/controls': { Dialog: 'Dialog', Glyph: 'Glyph' },
     '@/components/documents/data': documentData, '@/components/documents/file-type': fileTypes,
+    '@/components/documents/processing': { processingLabel: status => status },
     '@/components/documents/file-type-icon': { FileTypeIcon: 'FileTypeIcon' },
     '@/components/documents/image-preview': { DocumentImagePreview: 'DocumentImagePreview' },
     '@/components/documents/pdf-preview': { DocumentPdfPreview: 'DocumentPdfPreview' },
@@ -281,7 +282,7 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
     },
     '@/components/documents/service': { signedDocumentUrl: async (owner, id) => { assert.equal(owner, 'owner'); assert.equal(id, file.id); return 'private-link'; } },
     '@/components/documents/ui': { CategoryPicker: 'CategoryPicker', DocumentStatus: 'DocumentStatus', icons: {} },
-    '@/components/documents/vault': { useVault: () => ({ files: [file], refresh: () => {}, edit: async (...args) => events.push(['edit', ...args]), remove: async record => events.push(['delete', record.id]) }) },
+    '@/components/documents/vault': { useVault: () => ({ files: [file], processing: {}, checkProcessing: () => {}, refresh: () => {}, edit: async (...args) => events.push(['edit', ...args]), remove: async record => events.push(['delete', record.id]) }) },
     '@/components/documents/viewer-menu': { ViewerMenu: 'ViewerMenu' }, '@/components/form-input': { FormInput: 'FormInput' },
     '@/components/themed-text': { ThemedText: 'ThemedText' }, '@/constants/theme': { MaxContentWidth: 800, Spacing: { two: 8, three: 16 }, Typography: {} },
     '@/hooks/use-card-style': { useCardStyle: () => ({}) }, '@/hooks/use-theme': { useTheme: () => ({}) },
@@ -436,6 +437,11 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   let instance;
   let index = 0;
   let finishSigning;
+  let stateWrites = 0;
+  let finishDownload;
+  let downloadSignal;
+  let lateProgress;
+  let deleted = 0;
   const signed = new Promise(resolve => { finishSigning = resolve; });
   const animations = [];
   let finishAnimation;
@@ -454,7 +460,7 @@ test('PDF preview loading bar fills monotonically from empty through the first r
       useState: initial => {
         const slots = instance, slot = index++;
         if (!(slot in slots)) slots[slot] = { value: typeof initial === 'function' ? initial() : initial };
-        return [slots[slot].value, next => { slots[slot].value = typeof next === 'function' ? next(slots[slot].value) : next; }];
+        return [slots[slot].value, next => { stateWrites++; slots[slot].value = typeof next === 'function' ? next(slots[slot].value) : next; }];
       },
       useRef: initial => {
         const slot = index++;
@@ -484,7 +490,14 @@ test('PDF preview loading bar fills monotonically from empty through the first r
       },
     },
     '@/components/themed-text': { ThemedText: 'ThemedText' }, '@/hooks/use-theme': { useTheme: () => theme },
-    './pdf-canvas': { default: 'PdfCanvas' }, './device-files': {}, './ui': { DocumentStatus: 'DocumentStatus' },
+    './pdf-canvas': { default: 'PdfCanvas' },
+    './device-files': {
+      downloadLocalDocument: (_file, _url, signal, progress) => {
+        downloadSignal = signal; lateProgress = progress;
+        return new Promise(resolve => { finishDownload = resolve; });
+      },
+    },
+    './ui': { DocumentStatus: 'DocumentStatus' },
     './service': { signedDocumentUrl: () => signed },
   });
   const root = mount(DocumentPdfPreview, { userId: 'owner', file: { id: 'pdf', mime_type: 'application/pdf', file_size_bytes: 1000 }, zoom: false });
@@ -511,6 +524,7 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   preview = attempt.render();
   const canvas = preview.props.children[0];
   assert.equal(canvas.props.density, 3);
+  assert.equal(canvas.props.dom.useExpoDOMWebView, false, 'Android uses the SDK-compatible RN WebView command bridge');
   assert.equal(barOf(preview).props.percent, 12);
   await canvas.props.onProgress('transfer', 500, 1000);
   bar = barOf(attempt.render());
@@ -537,6 +551,107 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   finishAnimation({ finished: true });
   assert.equal(overlay(attempt.render()), false);
   loadingBar.cleanup();
+
+  // The native download can settle after the screen has been closed.
+  const transfer = canvas.props.prepareLocal();
+  await new Promise(setImmediate);
+  assert.ok(finishDownload);
   attempt.cleanup();
+  assert.equal(downloadSignal.aborted, true);
+  const writesAfterUnmount = stateWrites;
+  lateProgress({ bytesWritten: 1000, totalBytes: 1000 });
+  finishDownload({ size: 1000, exists: true, base64: async () => 'synthetic', delete: () => { deleted++; } });
+  await assert.rejects(transfer, /PDF unavailable/);
+  assert.equal(deleted, 1);
+  await canvas.props.onProgress('page');
+  await canvas.props.onReady();
+  await canvas.props.onFailure();
+  assert.equal(await canvas.props.readChunk(0), '');
+  canvas.props.dom.onRenderProcessGone();
+  assert.equal(stateWrites, writesAfterUnmount, 'late native callbacks cannot update an unmounted attempt');
+
+  const retryElement = root.render();
+  const retryAttempt = mount(retryElement.type, retryElement.props);
+  retryAttempt.render();
+  await new Promise(setImmediate);
+  const oldCanvas = retryAttempt.render().props.children[0];
+  oldCanvas.props.dom.onRenderProcessGone();
+  const failed = retryAttempt.render();
+  assert.equal(failed.props.children[0], false);
+  const retryStatus = failed.props.children[2].props.children;
+  assert.ok(retryStatus.props.error.includes('could not be previewed'));
+  retryStatus.props.retry();
+  const newAttempt = root.render();
+  assert.notEqual(newAttempt.key, retryElement.key);
+  const writesAfterFailure = stateWrites;
+  await oldCanvas.props.onReady();
+  await oldCanvas.props.onProgress('page');
+  await oldCanvas.props.onFailure();
+  assert.equal(stateWrites, writesAfterFailure);
+  retryAttempt.cleanup();
   root.cleanup();
+});
+
+test('PDF DOM ignores rejected progress notifications and stops bridge reads after unmount', async () => {
+  const originalFetch = global.fetch;
+  const originalLocation = global.location;
+  const cleanups = [];
+  let opened = 0, destroyed = 0, progress = 0, failures = 0, reads = 0;
+  let resolveLocal;
+  const fakeDocument = { numPages: 1 };
+  const PdfCanvas = load('src/components/documents/pdf-canvas.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'expo/dom': { IS_DOM: true },
+    react: {
+      useState: initial => [initial, () => {}],
+      useRef: initial => ({ current: initial }),
+      useEffect: effect => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup); },
+    },
+    'pdfjs-dist/legacy/build/pdf.mjs': {
+      getDocument: ({ data }) => {
+        assert.deepEqual([...data], [1, 2, 3]); opened++;
+        return { promise: Promise.resolve(fakeDocument), destroy: async () => { destroyed++; } };
+      },
+    },
+    'pdfjs-dist/legacy/build/pdf.worker.mjs': {},
+  }).default;
+  const props = {
+    url: 'https://example.invalid/synthetic.pdf', expectedSize: 3, density: 1,
+    zoom: false, background: '#fff', color: '#111', accent: '#333',
+    prepareLocal: () => new Promise(resolve => { resolveLocal = resolve; }),
+    readChunk: async () => { reads++; return 'AQID'; },
+    onProgress: async () => { progress++; throw new Error('Native view disposed'); },
+    onReady: async () => {},
+    onFailure: async () => { failures++; throw new Error('Native view disposed'); },
+  };
+  try {
+    global.location = { protocol: 'https:' };
+    global.fetch = async () => ({
+      ok: true, headers: { get: () => '3' }, body: null,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+    PdfCanvas(props);
+    await new Promise(setImmediate);
+    assert.equal(opened, 1);
+    assert.ok(progress >= 3);
+    assert.equal(failures, 0, 'rejected UI notifications do not break PDF loading');
+    cleanups.splice(0).forEach(cleanup => cleanup());
+    assert.equal(destroyed, 1);
+
+    global.location = { protocol: 'file:' };
+    PdfCanvas(props);
+    await new Promise(setImmediate);
+    assert.ok(resolveLocal);
+    cleanups.splice(0).forEach(cleanup => cleanup());
+    resolveLocal({ encodedLength: 4, size: 3, chunkSize: 4 });
+    await new Promise(setImmediate);
+    assert.equal(reads, 0, 'an obsolete local transfer cannot start more native actions');
+    assert.equal(opened, 1);
+    assert.equal(failures, 0);
+  } finally {
+    cleanups.forEach(cleanup => cleanup());
+    global.fetch = originalFetch;
+    if (originalLocation === undefined) delete global.location;
+    else global.location = originalLocation;
+  }
 });
