@@ -29,16 +29,12 @@ def owned_document(client, owner_user_id: str, document_id: str) -> dict:
     return document
 
 
-def is_health_document(document: dict) -> bool:
-    return (document["storage_path"].startswith(f'{document["owner_user_id"]}/health/')
-            or document.get("document_type") == "Health")
-
-
 def is_legacy_health_document(document: dict) -> bool:
     # Health API uploads use a separate random filename; Vault uploads use
     # the document ID itself. Only the former use the legacy measurement job.
     filename = document["storage_path"].rsplit("/", 1)[-1]
-    return is_health_document(document) and filename.rsplit(".", 1)[0] != str(document["id"])
+    return (document["storage_path"].startswith(f'{document["owner_user_id"]}/health/')
+            and filename.rsplit(".", 1)[0] != str(document["id"]))
 
 
 def transition_status(client, document: dict, previous: str, target: str) -> bool:

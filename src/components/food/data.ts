@@ -1,3 +1,5 @@
+import { formatDisplayDate, shiftIsoDate as shiftIso, todayIsoLocal as todayIso } from '@/lib/date';
+
 export type MealLabel = 'Breakfast' | 'Lunch' | 'Snack' | 'Dinner';
 
 export type AnalyzedFoodItem = {
@@ -44,31 +46,18 @@ export const PORTION_MULTIPLIERS = [
 ] as const;
 
 export function todayIsoLocal(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return todayIso();
 }
 
 export function shiftIsoDate(dateIso: string, deltaDays: number): string {
-  const [y, m, d] = dateIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
-  dt.setUTCDate(dt.getUTCDate() + deltaDays);
-  return dt.toISOString().slice(0, 10);
+  return shiftIso(dateIso, deltaDays);
 }
 
 export function formatDayLabel(dateIso: string): string {
   const today = todayIsoLocal();
   const yesterday = shiftIsoDate(today, -1);
   const tomorrow = shiftIsoDate(today, 1);
-
-  const [y, m, d] = dateIso.split('-').map(Number);
-  const formatted = new Date(Date.UTC(y, (m || 1) - 1, d || 1)).toLocaleDateString('en-GB', {
-    timeZone: 'UTC',
-    day: 'numeric',
-    month: 'short',
-  });
+  const formatted = formatDisplayDate(dateIso, dateIso);
 
   if (dateIso === today) return `Today, ${formatted}`;
   if (dateIso === yesterday) return `Yesterday, ${formatted}`;

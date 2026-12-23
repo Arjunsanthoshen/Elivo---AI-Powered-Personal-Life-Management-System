@@ -1,3 +1,5 @@
+import { formatDisplayDate } from '@/lib/date';
+
 export const categories = {
   Income: ['Salary', 'Freelance', 'Investments', 'Other'],
   Expense: ['Food', 'Transport', 'Shopping', 'Bills', 'Health', 'Entertainment', 'Other'],
@@ -30,7 +32,7 @@ export function monthStart(date: Date, offset = 0) {
 }
 
 export function dateLabel(key: string) {
-  return asDate(key).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  return formatDisplayDate(key, key);
 }
 
 export function money(paise: number) {

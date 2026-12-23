@@ -1,5 +1,5 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { useFamily } from '@/components/family/store';
@@ -9,12 +9,14 @@ import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { DocumentStatus } from '@/components/documents/ui';
 import { useVault } from '@/components/documents/vault';
+import { TrustedItems } from '@/components/profile/trusted-items';
 
 export default function FamilyMemberOverviewScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { getMember, documentsForMember, healthForMember, remindersByMember, remoteLoading, remoteError, refresh } = useFamily();
   const { loading, error } = useVault();
   const [reminder, setReminder] = useState<FamilyReminder | null>(null);
+  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   const member = getMember(id);
   if (!member) {
     return <FamilyScreen back><DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />{!remoteLoading && !remoteError && <ThemedText style={Typography.heading}>Family member not found.</ThemedText>}</FamilyScreen>;
@@ -31,6 +33,7 @@ export default function FamilyMemberOverviewScreen() {
         <FamilyInfoCard icon="♡" title="Health Records" subtitle={count(health.length)} onPress={() => router.push({ pathname: '/family/[id]/health', params: { id: member.id } })} />
         <FamilyInfoCard icon="▦" title="Important Dates" subtitle="Birthday, school events, checkups" onPress={() => router.push({ pathname: '/family/[id]/dates', params: { id: member.id } })} />
       </View>
+      {/^[0-9a-f-]{36}$/i.test(member.id) && <TrustedItems familyId={member.id} />}
       <View style={styles.sectionHeading}>
         <ThemedText accessibilityRole="header" style={Typography.button}>Upcoming Reminders</ThemedText>
         <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push({ pathname: '/family/[id]/reminders', params: { id: member.id } })}>

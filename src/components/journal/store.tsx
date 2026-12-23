@@ -1,4 +1,5 @@
 import { useSession } from '@/auth/session';
+import { displayFromLocalDate } from '@/lib/date';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, type PropsWithChildren, useContext, useEffect, useRef, useState } from 'react';
 
@@ -52,9 +53,7 @@ export function useJournal() {
 }
 
 export function dateLabel(timestamp: number) {
-  return new Date(timestamp).toLocaleDateString(undefined, {
-    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
-  });
+  return displayFromLocalDate(new Date(timestamp));
 }
 
 export function timeLabel(timestamp: number) {

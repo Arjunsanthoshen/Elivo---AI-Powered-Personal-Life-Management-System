@@ -1,4 +1,5 @@
 import type { Education } from '@/components/profile/service';
+import { formatDisplayDate } from '@/lib/date';
 
 export type ResumeSectionKey = 'education' | 'skills' | 'projects' | 'internships';
 export type ResumeEntry = { title: string; detail?: string; date?: string };
@@ -6,7 +7,7 @@ export type ResumeSection = { key: ResumeSectionKey; title: string; icon: string
 
 export function getResumeSections(education: Education[] = []): ResumeSection[] {
   return [
-    { key: 'education', title: 'Education', icon: '\u{1F393}', entries: education.filter(item => item.value.trim()).map(item => ({ title: item.value, detail: item.organization ?? undefined, date: item.end_date ?? undefined })) },
+    { key: 'education', title: 'Education', icon: '\u{1F393}', entries: education.filter(item => item.value.trim()).map(item => ({ title: item.value, detail: item.organization ?? undefined, date: item.end_date ? formatDisplayDate(item.end_date, item.end_date) : undefined })) },
     { key: 'skills', title: 'Skills', icon: '</>', entries: [] },
     { key: 'projects', title: 'Projects', icon: '\u{25A4}', entries: [] },
     { key: 'internships', title: 'Internships', icon: '\u{1F4BC}', entries: [] },

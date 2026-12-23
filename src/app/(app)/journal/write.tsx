@@ -5,13 +5,15 @@ import { Button } from '@/components/button';
 import { type Entry, useJournal } from '@/components/journal/store';
 import { FeatureScreen, Field } from '@/components/journal/ui';
 import { ThemedText } from '@/components/themed-text';
+import { displayFromLocalDate, parseDisplayDate } from '@/lib/date';
 
 const limit = 500;
 
 function localParts(timestamp: number) {
   const date = new Date(timestamp);
-  const iso = new Date(timestamp - date.getTimezoneOffset() * 60000).toISOString();
-  return [iso.slice(0, 10), iso.slice(11, 16)] as const;
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return [displayFromLocalDate(date), `${hh}:${mm}` as string] as const;
 }
 
 export default function WriteEntry() {
@@ -37,9 +39,10 @@ function Editor({ entry }: { entry?: Entry }) {
   const [saving, setSaving] = useState(false);
   async function submit() {
     if (saving || !title.trim() || !body.trim()) return;
-    const date = new Date(day + 'T' + time).getTime();
-    if (!Number.isFinite(date) || localParts(date).join(' ') !== day + ' ' + time) {
-      setError('Enter a valid date and time using YYYY-MM-DD and HH:MM (24-hour time).');
+    const isoDay = parseDisplayDate(day);
+    const date = isoDay ? new Date(isoDay + 'T' + time).getTime() : Number.NaN;
+    if (!isoDay || !Number.isFinite(date) || localParts(date).join(' ') !== day.trim() + ' ' + time) {
+      setError('Enter a valid date and time using DD-MM-YYYY and HH:MM (24-hour time).');
       return;
     }
     setError('');
@@ -62,7 +65,7 @@ function Editor({ entry }: { entry?: Entry }) {
       <Field accessibilityLabel="Title" placeholder="Give your entry a title" value={title} onChangeText={setTitle} maxLength={100} />
       <ThemedText type="smallBold">Date &amp; Time</ThemedText>
       <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Field style={{ flex: 1 }} accessibilityLabel="Date, YYYY-MM-DD" placeholder="YYYY-MM-DD" value={day} onChangeText={setDay} maxLength={10} />
+        <Field style={{ flex: 1 }} accessibilityLabel="Date, DD-MM-YYYY" placeholder="DD-MM-YYYY" value={day} onChangeText={setDay} maxLength={10} />
         <Field style={{ flex: 1 }} accessibilityLabel="Time, 24-hour HH:MM" placeholder="HH:MM" value={time} onChangeText={setTime} maxLength={5} />
       </View>
       <ThemedText type="smallBold">Entry</ThemedText>

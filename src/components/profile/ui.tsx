@@ -156,7 +156,7 @@ export function FieldInput({
         <FieldIcon field={field} size={21} />
         <ThemedText style={styles.label}>
           {labels[field]}
-          {field === 'birthDate' || field === 'graduationDate' ? ' (YYYY-MM-DD)' : ''}
+          {field === 'birthDate' || field === 'graduationDate' ? ' (DD-MM-YYYY)' : ''}
         </ThemedText>
       </View>
       <View
@@ -170,6 +170,8 @@ export function FieldInput({
         }}>
         <TextInput
           accessibilityLabel={labels[field]}
+          placeholder={field === 'birthDate' || field === 'graduationDate' ? 'DD-MM-YYYY' : undefined}
+          placeholderTextColor={theme.placeholder}
           value={value}
           editable={editable}
           onChangeText={change}

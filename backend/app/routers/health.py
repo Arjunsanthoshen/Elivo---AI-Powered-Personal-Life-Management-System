@@ -41,6 +41,7 @@ from app.schemas.health import (
     TrendPointOut,
 )
 from app.services.health_extraction import run_health_extraction
+from app.services.document_extraction import is_legacy_health_document
 
 router = APIRouter(prefix="/api/health", tags=["Health Records"])
 
@@ -315,6 +316,8 @@ def retry_health_extraction(
 ) -> dict[str, str]:
     client = get_user_client(user.access_token)
     doc = _get_owned_document(client, user.id, document_id)
+    if not is_legacy_health_document(doc):
+        raise HTTPException(409, "Retry this document from Document Vault.")
     if doc.get("processing_status") != "failed":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

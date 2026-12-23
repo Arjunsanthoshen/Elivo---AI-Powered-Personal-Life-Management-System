@@ -30,7 +30,7 @@ export default function CreateSavingsGoalScreen() {
     if (Number.isFinite(targetAmount) && targetAmount > 0 && savedAmount > targetAmount) {
       nextErrors.saved = 'Current savings cannot exceed your target amount.';
     }
-    if (!parsedDate) nextErrors.date = 'Enter a valid date as DD/MM/YYYY.';
+    if (!parsedDate) nextErrors.date = 'Enter a valid date as DD-MM-YYYY.';
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length || !parsedDate) return;
 
@@ -47,7 +47,7 @@ export default function CreateSavingsGoalScreen() {
       <View style={{ gap: 14 }}>
         <GoalField label="Goal Name" icon="◎" value={name} onChangeText={(value) => { setName(value); setErrors((current) => ({ ...current, name: undefined })); }} placeholder="e.g. New Phone" error={errors.name} maxLength={50} />
         <GoalField label="Target Amount" icon="₹" value={target} onChangeText={(value) => { setTarget(formatMoneyInput(value)); setErrors((current) => ({ ...current, target: undefined })); }} placeholder="e.g. 24,000" keyboardType="numeric" error={errors.target} />
-        <GoalField label="Target Date" icon="▦" value={date} onChangeText={(value) => { setDate(value); setErrors((current) => ({ ...current, date: undefined })); }} placeholder="DD/MM/YYYY (e.g. 30/06/2027)" keyboardType="numeric" error={errors.date} maxLength={10} />
+        <GoalField label="Target Date" icon="▦" value={date} onChangeText={(value) => { setDate(value); setErrors((current) => ({ ...current, date: undefined })); }} placeholder="DD-MM-YYYY (e.g. 30-06-2027)" keyboardType="numeric" error={errors.date} maxLength={10} />
         <GoalField label="Current Savings" icon="◉" value={saved} onChangeText={(value) => { setSaved(formatMoneyInput(value)); setErrors((current) => ({ ...current, saved: undefined })); }} placeholder="e.g. 8,000" keyboardType="numeric" error={errors.saved} />
       </View>
       <Button label={saving ? 'Creating…' : 'Create Goal'} onPress={submit} disabled={saving} />

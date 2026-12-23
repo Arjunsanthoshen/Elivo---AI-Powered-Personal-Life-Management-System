@@ -1,3 +1,5 @@
+import { formatDayNumber } from '@/lib/date';
+
 // Calendar days, independent of daylight saving or the device's UTC offset.
 const dayMs = 86400000;
 export function dayNumber(year: number, month: number, date: number) {
@@ -11,12 +13,7 @@ export function dayDate(day: number) {
   return new Date(day * dayMs);
 }
 export function formatDate(day: number) {
-  return dayDate(day).toLocaleDateString('en-GB', {
-    timeZone: 'UTC',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
+  return formatDayNumber(day);
 }
 
 export const timings = [

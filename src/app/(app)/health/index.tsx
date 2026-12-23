@@ -287,7 +287,7 @@ export default function HealthRecordsScreen() {
         <View style={[styles.footer, { backgroundColor: theme.background }]}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => router.push({ pathname: '/documents/upload', params: { category: 'Health', ...(activeProfileId !== 'self' && { familyProfileId: activeProfileId }) } })}
+            onPress={() => router.push({ pathname: '/documents/upload', params: activeProfileId !== 'self' ? { familyProfileId: activeProfileId } : {} })}
             style={({ pressed }) => [
               styles.ctaButton,
               { backgroundColor: theme.button },

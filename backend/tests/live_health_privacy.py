@@ -8,7 +8,7 @@ import pymupdf
 
 from app.main import app
 from app.services import health_extraction as health
-from app.services.document_intelligence import synthetic_digest
+from app.services.health_gemini_privacy import synthetic_digest
 from app.services.text_extraction import extract_pages
 from live_document_extraction import create_account, cleanup, settings, bucket
 
@@ -19,7 +19,7 @@ async def run():
     with pymupdf.open() as pdf:
         pdf.new_page().insert_text((40, 50), "SYNTHETIC HEALTH REPORT\nFictional measurement: 42 units", fontsize=14)
         data = pdf.tobytes()
-    settings.document_gemini_mode = "disabled"
+    settings.health_gemini_mode = "disabled"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
         with patch.object(health.genai, "Client") as gemini:
             response = await api.post("/api/health/records/upload", headers=headers, files={"file": ("fictional.pdf", data, "application/pdf")},
@@ -32,8 +32,8 @@ async def run():
             gemini.assert_not_called()
             row = account["client"].table("documents").select("processing_status").eq("id", doc["id"]).single().execute().data
             assert row["processing_status"] == "failed"
-        settings.document_gemini_mode = "synthetic"
-        settings.document_gemini_synthetic_sha256 = synthetic_digest(extract_pages(data, "application/pdf"))
+        settings.health_gemini_mode = "synthetic"
+        settings.health_gemini_synthetic_sha256 = synthetic_digest(extract_pages(data, "application/pdf"))
         with patch.object(health.genai, "Client") as gemini:
             gemini.return_value.models.generate_content.return_value.text = '{"measurements":[{"measurement_name":"Fictional measurement","numeric_value":42,"text_value":null,"unit":"units","measured_on":null}]}'
             response = await api.post(f"/api/health/records/{doc['id']}/retry-extraction", headers=headers)

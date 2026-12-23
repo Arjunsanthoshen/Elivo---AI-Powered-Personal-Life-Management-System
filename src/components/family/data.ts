@@ -1,4 +1,5 @@
 import type { VaultFile } from '@/components/documents/data';
+import { formatDisplayDate, parseIsoDate } from '@/lib/date';
 
 export type FamilyMember = {
   id: string;
@@ -43,20 +44,26 @@ export function filesForFamilyMember(files: VaultFile[], userId: string | undefi
 }
 
 export function memberAge(birthday?: string) {
-  if (!birthday) return null;
-  const [year, month, day] = birthday.split('-').map(Number);
+  const parts = parseIsoDate(birthday);
+  if (!parts) return null;
   const now = new Date();
-  let age = now.getFullYear() - year;
-  if (now.getMonth() + 1 < month || (now.getMonth() + 1 === month && now.getDate() < day)) age -= 1;
+  let age = now.getFullYear() - parts.year;
+  if (now.getMonth() + 1 < parts.month || (now.getMonth() + 1 === parts.month && now.getDate() < parts.day)) age -= 1;
   return age >= 0 ? age : null;
 }
 
 export function formatFamilyDate(value: string) {
-  const date = new Date(`${value}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
+  return formatDisplayDate(value, value);
 }
 
 export function initials(name: string) {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? '').join('');
+}
+
+/** The synced birthday is authoritative, and local events remain independent. */
+export function datesForSyncedMember(dates: FamilyDate[], id: string, member?: FamilyMember) {
+  const scoped = dates.filter(item => item.memberId === id);
+  if (!member) return scoped;
+  const automaticId = `date-${id}`;
+  return [...scoped.filter(item => item.id !== automaticId), ...(member.birthday ? [{ id: automaticId, memberId: id, title: 'Birthday', date: member.birthday }] : [])];
 }

@@ -12,13 +12,11 @@ import httpx
 import numpy as np
 import pymupdf
 import uvicorn
-from google.genai.errors import APIError
 from PIL import Image, ImageDraw, ImageFont
 
 from app.main import app
 from app.routers import documents
 from app.services import document_intelligence as intelligence
-from app.services.text_extraction import extract_pages
 from live_document_extraction import create_account, upload, cleanup, status, settings, bucket
 from test_text_extraction import sample_pdf
 from live_document_intelligence import invoice
@@ -116,45 +114,34 @@ async def run(api):
     result = await post(maximum)
     assert result.status_code == 200 and len(result.json()["pages"]) == 200
     assert len(json.loads(bucket.download(maximum_artifact))["pages"]) == 200
-    assert (await state(maximum))["reason"] == "input_limit"
-    with patch.object(intelligence.genai, "Client") as gemini:
+    assert (await state(maximum))["stage"] == "text_ready"
+    with patch.object(intelligence, "MAX_TEXT_CHARS", 100):
+        assert (await state(maximum))["reason"] == "input_limit"
         assert (await post(maximum, "analyze")).status_code == 413
-        gemini.assert_not_called()
     over, over_artifact = upload(account, many_pages(201), "application/pdf")
     assert (await post(over)).status_code == 422
     assert not bucket.exists(over_artifact)
-    print("PASS 200-page extraction, 201-page rejection, oversized analysis blocked before Gemini", flush=True)
+    print("PASS 200-page extraction, 201-page rejection, local input limit enforced", flush=True)
 
     body = invoice()
-    pages = extract_pages(body, "application/pdf")
-    approved, approved_artifact = upload(account, body, "application/pdf")
-    assert (await post(approved)).status_code == 200
-    settings.document_gemini_mode = "disabled"
-    with patch.object(intelligence.genai, "Client") as gemini:
-        assert (await post(approved, "analyze")).status_code == 503
+    local_doc, local_artifact = upload(account, body, "application/pdf")
+    assert (await post(local_doc)).status_code == 200
+    with patch.object(intelligence, "analyze_pages", side_effect=RuntimeError("simulated local extraction failure")):
+        assert (await post(local_doc, "analyze")).status_code == 503
+    assert (await state(local_doc))["reason"] == "local_analysis_failed"
+    assert json.loads(bucket.download(local_artifact))["analysis_failure"] == "local_analysis_failed"
+    with patch.object(intelligence, "save_fields", side_effect=OSError("simulated database failure")):
+        assert (await post(local_doc, "analyze")).status_code == 503
+    assert (await state(local_doc))["stage"] == "analysis_failed"
+    assert status(account, local_doc) == "completed"
+    print("PASS local analysis/database failure, retry status and preserved text", flush=True)
+    with patch("google.genai.Client", side_effect=AssertionError("No external AI")) as gemini:
+        result = await post(local_doc, "analyze")
+        assert result.status_code == 200, result.status_code
         gemini.assert_not_called()
-    settings.document_gemini_mode = "synthetic"
-    settings.document_gemini_synthetic_sha256 = "0" * 64
-    with patch.object(intelligence.genai, "Client") as gemini:
-        assert (await post(approved, "analyze")).status_code == 503
-        gemini.assert_not_called()
-    settings.document_gemini_synthetic_sha256 = intelligence.synthetic_digest(pages)
-    with patch.object(intelligence, "analyze_pages", side_effect=APIError(429, {"error": {"message": "synthetic rate limit"}})):
-        response = await post(approved, "analyze")
-        assert response.status_code == 429 and response.headers["Retry-After"] == "60"
-    assert (await state(approved))["reason"] == "rate_limit"
-    assert json.loads(bucket.download(approved_artifact))["analysis_failure"] == "rate_limit"
-    with patch.object(intelligence, "analyze_pages", side_effect=APIError(503, {"error": {"message": "synthetic outage"}})):
-        assert (await post(approved, "analyze")).status_code == 503
-    assert (await state(approved))["reason"] == "unavailable"
-    assert status(account, approved) == "completed"
-    print("PASS privacy denial, simulated Gemini rate limit/outage, persisted retry status and preserved text", flush=True)
-    # A real approved synthetic retry, with no duplicate artificial values.
-    result = await post(approved, "analyze")
-    assert result.status_code == 200, result.status_code
-    assert (await state(approved))["stage"] == "completed"
-    assert (await post(approved, "analyze")).json()["fields"] == result.json()["fields"]
-    print("PASS real Gemini retry after simulated failures and idempotent persisted fields", flush=True)
+    assert (await state(local_doc))["stage"] == "completed"
+    assert (await post(local_doc, "analyze")).json()["fields"] == result.json()["fields"]
+    print("PASS local analysis retry and idempotent persisted fields", flush=True)
 
 
 def main():

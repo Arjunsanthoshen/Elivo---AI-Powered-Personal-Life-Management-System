@@ -11,6 +11,7 @@ import { DetectedReview } from '@/components/profile/detected-review';
 import { FieldInput, ProfileHeading, ProfileStatus } from '@/components/profile/ui';
 import { ThemedText } from '@/components/themed-text';
 import { useCardStyle } from '@/hooks/use-card-style';
+import { formatDisplayDate, parseDisplayDate } from '@/lib/date';
 
 export default function EditInformation() {
   const { group, itemId } = useLocalSearchParams<{ group?: string; itemId?: string }>();
@@ -31,8 +32,8 @@ export default function EditInformation() {
     </ModuleScreen>
   );
   const initial = group === 'education'
-    ? { degree: entry?.value ?? '', institution: entry?.organization ?? '', graduationDate: entry?.end_date ?? '' }
-    : profile.data!;
+    ? { degree: entry?.value ?? '', institution: entry?.organization ?? '', graduationDate: formatDisplayDate(entry?.end_date, entry?.end_date ?? '') }
+    : { ...profile.data!, birthDate: formatDisplayDate(profile.data!.birthDate, profile.data!.birthDate) };
   return <Editor key={`${group}:${itemId ?? ''}`} group={group} initial={initial} itemId={itemId} />;
 }
 
@@ -55,10 +56,17 @@ function Editor({ group, initial, itemId }: {
     setAttempt(true);
     setStatus(undefined);
     if (saving || fields.some(issue)) return;
+    const serialize = (field: Field, raw: string) => {
+      const trimmed = raw.trim();
+      if ((field === 'birthDate' || field === 'graduationDate') && trimmed) {
+        return parseDisplayDate(trimmed) ?? trimmed;
+      }
+      return trimmed;
+    };
     const changes = Object.fromEntries(fields.filter((field) => field in draft && value(field) !== initial[field])
-      .map((field) => [field, value(field).trim()]));
+      .map((field) => [field, serialize(field, value(field))]));
     const ok = group === 'education'
-      ? await saveEducation({ degree: value('degree'), institution: value('institution'), graduationDate: value('graduationDate') } satisfies EducationValues, itemId)
+      ? await saveEducation({ degree: value('degree'), institution: value('institution'), graduationDate: serialize('graduationDate', value('graduationDate')) } satisfies EducationValues, itemId)
       : await save(changes as ProfilePatch);
     setStatus(ok ? 'saved' : 'error');
   }

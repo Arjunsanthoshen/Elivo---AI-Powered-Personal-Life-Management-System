@@ -1,10 +1,11 @@
 import { useSession } from '@/auth/session';
+import { formatDisplayDate } from '@/lib/date';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { useVault } from '@/components/documents/vault';
 import { groupFor, type VaultFile } from '@/components/documents/data';
 import { supabase } from '@/lib/supabase';
-import { filesForFamilyMember, formatFamilyDate, removeLegacyFamilyMocks, type FamilyDate, type FamilyMember, type FamilyReminder, type PersistedFamily } from './data';
+import { datesForSyncedMember, filesForFamilyMember, formatFamilyDate, removeLegacyFamilyMocks, type FamilyDate, type FamilyMember, type FamilyReminder, type PersistedFamily } from './data';
 
 type NewMember = Omit<FamilyMember, 'id'>;
 type FamilyStore = {
@@ -95,7 +96,7 @@ export function FamilyProvider({ children }: PropsWithChildren) {
       const grouped: Record<string, FamilyReminder[]> = {};
       for (const row of reminders.data) {
         if (!row.family_profile_id || !owned.has(row.family_profile_id)) continue;
-        const date = row.reminder_at ? new Date(row.reminder_at).toLocaleString() : row.due_date ? formatFamilyDate(row.due_date) : 'No scheduled date';
+        const date = row.reminder_at ? formatDisplayDate(row.reminder_at, row.reminder_at) : row.due_date ? formatFamilyDate(row.due_date) : 'No scheduled date';
         (grouped[row.family_profile_id] ??= []).push({ id: row.id, title: row.title, date, icon: '▦', detail: row.description ?? '' });
       }
       setReminders(grouped);
@@ -120,14 +121,19 @@ export function FamilyProvider({ children }: PropsWithChildren) {
     return writes.current;
   }
   async function addMember(details: NewMember) {
-    sequence.current += 1;
-    const id = `member-${Date.now()}-${sequence.current}-${Math.random().toString(36).slice(2, 8)}`;
-    const member = { ...details, id };
-    const nextDates = member.birthday ? [...familyRef.current.dates, { id: `date-${id}`, memberId: id, title: 'Birthday', date: member.birthday }] : familyRef.current.dates;
-    await persist({ members: [...familyRef.current.members, member], dates: nextDates });
+    if (!userId) throw new Error('Sign in to add a family member.');
+    const { data, error } = await supabase.from('family_profiles').insert({
+      owner_user_id: userId, full_name: details.name.trim(), relationship: details.relationship,
+      date_of_birth: details.birthday || null,
+    }).select('id,full_name,relationship,date_of_birth').single();
+    if (error || !data) throw new Error('Couldn’t save this family member. Try again.');
+    const member = { id: data.id, name: data.full_name, relationship: data.relationship, birthday: data.date_of_birth ?? undefined };
+    setRemoteMembers(previous => [...previous.filter(item => item.id !== member.id), member]);
+    void refresh();
     setSuccessMessage(`${member.name} was added to your family.`);
     return member;
   }
+
   function addDate(memberId: string, title: string, date: string) {
     if (!members.some(member => member.id === memberId)) return;
     sequence.current += 1;
@@ -137,7 +143,7 @@ export function FamilyProvider({ children }: PropsWithChildren) {
   function documentsForMember(id: string) {
     return filesForFamilyMember(files, userId, id);
   }
-  return <FamilyContext.Provider value={{ members, dates, documentsForMember, healthForMember: id => documentsForMember(id).filter(file => groupFor(file) === 'Health'), remindersByMember, remoteLoading, remoteError, refresh, storageError, successMessage, addMember, addDate, clearSuccess: () => setSuccessMessage(''), getMember: id => members.find(member => member.id === id), datesForMember: id => dates.filter(item => item.memberId === id) }}>
+  return <FamilyContext.Provider value={{ members, dates, documentsForMember, healthForMember: id => documentsForMember(id).filter(file => groupFor(file) === 'Health'), remindersByMember, remoteLoading, remoteError, refresh, storageError, successMessage, addMember, addDate, clearSuccess: () => setSuccessMessage(''), getMember: id => members.find(member => member.id === id), datesForMember: id => datesForSyncedMember(dates, id, remoteMembers.find(member => member.id === id)) }}>
     {ready ? children : null}
   </FamilyContext.Provider>;
 }

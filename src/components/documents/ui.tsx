@@ -38,20 +38,29 @@ export function DocumentStatus({ loading, error, retry }: { loading?: boolean; e
   if (!error) return null;
   return <View style={{ gap: 8 }}><ThemedText accessibilityRole="alert" themeColor="error">{error}</ThemedText>{retry && <Button label="Retry" variant="outline" onPress={retry} />}</View>;
 }
-export function CategoryPicker({ value, change, disabled }: { value: string; change: (value: string) => void; disabled?: boolean }) {
+export function CategoryPicker({ value, change, disabled, label = 'Category', helperText }: {
+  value: string;
+  change: (value: string) => void;
+  disabled?: boolean;
+  label?: string;
+  helperText?: string;
+}) {
   const card = useCardStyle();
   const theme = useTheme();
   const [expanded, setExpanded] = useState(false);
   const options: string[] = categories.includes(value as typeof categories[number]) ? [...categories] : [value, ...categories];
-  return <View style={{ gap: 8 }}>
-    <ThemedText style={styles.label}>Category</ThemedText>
-    <View style={card}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded, disabled }} disabled={disabled} onPress={() => setExpanded(!expanded)} style={styles.row}>
-        <Icon name="shield" color="accent" /><ThemedText style={{ flex: 1 }}>{value}</ThemedText><Icon name="next" rotation={expanded ? -90 : 90} size={18} />
-      </Pressable>
-      {expanded && options.map(option => <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: option === value }} disabled={disabled} onPress={() => {change(option);setExpanded(false);}} style={[styles.row, { borderTopWidth: 1, borderColor: theme.divider }]}>
-        <ThemedText style={{ flex: 1 }}>{option}</ThemedText>{option === value && <Icon name="check" color="accent" />}
-      </Pressable>)}
+  return <View style={{ gap: 4 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <ThemedText style={styles.label}>{label}</ThemedText>
+      <View style={[card, { flex: 1, minWidth: 0, overflow: 'hidden' }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${value}`} accessibilityState={{ expanded, disabled }} disabled={disabled} onPress={() => setExpanded(!expanded)} style={[styles.row, { minHeight: 46, paddingVertical: 8 }]}>
+          <Icon name="shield" color="accent" size={20} /><ThemedText numberOfLines={1} style={{ flex: 1 }}>{value}</ThemedText><Icon name="next" rotation={expanded ? -90 : 90} size={16} color="textSecondary" />
+        </Pressable>
+        {expanded && options.map(option => <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: option === value }} disabled={disabled} onPress={() => {change(option);setExpanded(false);}} style={[styles.row, { minHeight: 44, paddingVertical: 8, borderTopWidth: 1, borderColor: theme.divider }]}>
+          <ThemedText style={{ flex: 1 }}>{option}</ThemedText>{option === value && <Icon name="check" color="accent" size={18} />}
+        </Pressable>)}
+      </View>
     </View>
+    {helperText && <ThemedText themeColor="textSecondary" style={[Typography.compact, { textAlign: 'right', paddingRight: 4 }]}>{helperText}</ThemedText>}
   </View>;
 }

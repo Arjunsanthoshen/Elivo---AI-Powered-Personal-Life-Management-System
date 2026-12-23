@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.core.supabase import AuthenticatedUser, get_current_user, get_user_client, get_service_client
+from app.services.document_categories import PENDING_CATEGORY, assign_pending_category
 from app.services.document_extraction import (
     DocumentNotFound, owned_document, is_legacy_health_document, transition_status,
     extract_owned_pages, load_extracted_pages, save_extracted_pages, load_extraction_artifact, save_analysis_failure,
@@ -89,12 +90,11 @@ def analyze_document(
     document_id: UUID,
     response: Response,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    reprocess: bool = False,
 ):
     """Classify completed page text and save grounded fields for review."""
-    from google.genai.errors import APIError
     from app.services.document_intelligence import (
-        AnalysisUnavailable, InvalidAnalysis, CLASSIFICATION_FIELD, analyze_pages,
-        check_gemini_eligibility, analysis_input_fits, field_rows, list_fields, save_fields,
+        analysis_current, analyze_pages, analysis_input_fits, field_rows, list_fields, public_fields, save_fields,
     )
 
     response.headers["Cache-Control"] = "no-store"
@@ -109,21 +109,20 @@ def analyze_document(
     service = get_service_client()
 
     def completed(fields: list[dict]) -> dict:
-        return {"document_id": str(document_id), "analysis_status": "completed", "fields": fields}
+        return {"document_id": str(document_id), "analysis_status": "completed", "fields": public_fields(fields)}
 
     fields = list_fields(client, document)
-    if any(field["field_name"] == CLASSIFICATION_FIELD for field in fields):
+    needs_analysis = reprocess or not analysis_current(fields)
+    if not needs_analysis and document.get("document_type") != PENDING_CATEGORY:
         return completed(fields)
 
-    pages = load_extracted_pages(service, document)
-    if pages is None:
+    # Current fields plus a pending category need only the category write.
+    # Outdated fields must pass through the current classifier using cached text.
+    pages = load_extracted_pages(service, document) if needs_analysis and not reprocess else None
+    if needs_analysis and pages is None and not reprocess:
         raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
-    if not analysis_input_fits(pages):
+    if pages is not None and not analysis_input_fits(pages):
         raise HTTPException(413, "Extracted text exceeds the analysis limit. Split the document into smaller files.")
-    try:
-        check_gemini_eligibility(pages)
-    except AnalysisUnavailable as exc:
-        raise HTTPException(503, str(exc)) from None
 
     if not transition_status(service, document, "completed", "processing"):
         response.status_code = 202
@@ -133,26 +132,28 @@ def analyze_document(
         # Recheck after claiming: a competing request may have finished between
         # our first read and the compare-and-set.
         fields = list_fields(client, document)
-        if any(field["field_name"] == CLASSIFICATION_FIELD for field in fields):
-            return completed(fields)
-        analysis = analyze_pages(pages)
-        return completed(save_fields(service, document, field_rows(document, pages, analysis)))
-    except AnalysisUnavailable as exc:
-        failure = "unavailable"
-        raise HTTPException(503, str(exc)) from None
-    except InvalidAnalysis:
-        failure = "invalid_response"
-        raise HTTPException(502, "Structured extraction returned invalid or unsupported data. Retry later.") from None
-    except APIError as exc:
-        failure = "rate_limit" if exc.code == 429 else "unavailable"
-        if exc.code == 429:
-            raise HTTPException(429, "Gemini rate limit reached. Retry later.", headers={"Retry-After": "60"}) from None
-        logger.warning("Gemini analysis API failure for document_id=%s (code=%s)", document_id, exc.code)
-        raise HTTPException(503, "Gemini analysis is unavailable. Retry later.") from None
+        if reprocess or not analysis_current(fields):
+            if reprocess:
+                # An explicit reprocess refreshes the OCR/text artifact from
+                # the original owner-scoped file before reconciling fields.
+                pages = extract_owned_pages(client, document)
+                save_extracted_pages(service, document, pages)
+            elif pages is None:
+                pages = load_extracted_pages(service, document)
+                if pages is None:
+                    raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
+            if not analysis_input_fits(pages):
+                raise HTTPException(413, "Extracted text exceeds the analysis limit. Split the document into smaller files.")
+            analysis = analyze_pages(pages)
+            fields = save_fields(service, document, field_rows(document, pages, analysis))
+        assign_pending_category(service, document, fields)
+        return completed(fields)
+    except HTTPException:
+        raise
     except Exception:
-        failure = "unavailable"
-        # Avoid logging model output or source text.
-        logger.error("Structured extraction failed for document_id=%s", document_id)
+        failure = "local_analysis_failed"
+        # Avoid logging private source text.
+        logger.error("Local analysis failed for document_id=%s", document_id)
         raise HTTPException(503, "Structured extraction failed. Retry later.") from None
     finally:
         if failure:
@@ -179,7 +180,7 @@ def document_processing(
 ):
     """Expose actual stage without returning extracted text to the status UI."""
     from app.services.document_intelligence import (
-        AnalysisUnavailable, CLASSIFICATION_FIELD, check_gemini_eligibility, analysis_input_fits,
+        CLASSIFICATION_FIELD, VERSION_FIELD, analysis_current, analysis_input_fits,
     )
     from app.services.text_extraction import ExtractedPage
 
@@ -187,31 +188,63 @@ def document_processing(
     client = get_user_client(user.access_token)
     document = _owned(client, user.id, document_id)
     state = document["processing_status"]
-    result = {"document_id": str(document_id), "stage": "uploaded"}
+    result = {"document_id": str(document_id), "stage": "uploaded", "document_type": document.get("document_type")}
     if is_legacy_health_document(document) and state in {"uploaded", "failed", "processing"}:
         return {**result, "stage": "health_processing" if state == "processing" else "health_workflow"}
     if state == "uploaded":
         return result
     if state == "failed":
         return {**result, "stage": "extraction_failed"}
+    if state == "completed":
+        # Completed means the current rules finished reconciling all fields,
+        # not merely that a classification row exists from an older release.
+        rows = (client.table("document_fields").select("field_name,field_value")
+                .eq("owner_user_id", user.id).eq("document_id", str(document_id))
+                .in_("field_name", [CLASSIFICATION_FIELD, VERSION_FIELD]).limit(10).execute().data or [])
+        if analysis_current(rows):
+            stage = "text_ready" if document.get("document_type") == PENDING_CATEGORY else "completed"
+            return {**result, "stage": stage}
     artifact = load_extraction_artifact(get_service_client(), document)
     if state == "processing":
         return {**result, "stage": "analyzing" if artifact else "extracting"}
     if not artifact:
         return result
-    rows = (client.table("document_fields").select("id")
-            .eq("owner_user_id", user.id).eq("document_id", str(document_id))
-            .eq("field_name", CLASSIFICATION_FIELD).limit(1).execute().data or [])
-    if rows:
-        return {**result, "stage": "completed"}
     pages = [ExtractedPage(**page) for page in artifact["pages"]]
     if not analysis_input_fits(pages):
         return {**result, "stage": "analysis_blocked", "reason": "input_limit"}
-    try:
-        check_gemini_eligibility(pages)
-    except AnalysisUnavailable:
-        return {**result, "stage": "analysis_blocked"}
     failure = artifact.get("analysis_failure")
-    if failure in {"rate_limit", "invalid_response", "unavailable"}:
-        return {**result, "stage": "analysis_failed", "reason": failure}
+    if failure in {"local_analysis_failed", "rate_limit", "invalid_response", "unavailable"}:
+        return {**result, "stage": "analysis_failed", "reason": "local_analysis_failed"}
     return {**result, "stage": "text_ready"}
+
+
+@router.post("/{document_id}/analyze/rules")
+def analyze_document_rules(
+    document_id: UUID,
+    response: Response,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+):
+    """Return private local analysis of the existing extracted pages."""
+    from app.services.rule_intelligence import analyze_pages
+    from app.services.rule_intelligence.engine import MAX_TEXT_CHARS
+
+    response.headers["Cache-Control"] = "no-store"
+    document = _owned(get_user_client(user.access_token), user.id, document_id)
+    if document["processing_status"] == "processing":
+        response.status_code = 202
+        return {"document_id": str(document_id), "analysis_status": "processing"}
+    if document["processing_status"] != "completed":
+        raise HTTPException(409, "Complete document text extraction first.")
+    pages = load_extracted_pages(get_service_client(), document)
+    if pages is None:
+        raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
+    if sum(len(page.text) for page in pages) > MAX_TEXT_CHARS:
+        raise HTTPException(413, "Extracted text exceeds the local analysis limit.")
+    try:
+        analysis = analyze_pages(pages)
+    except Exception:
+        logger.error("Local analysis failed for document_id=%s", document_id)
+        raise HTTPException(422, "Local document analysis failed.") from None
+    payload = asdict(analysis)
+    payload["classification"]["effective_type"] = analysis.classification.effective_type
+    return {"document_id": str(document_id), "analysis_status": "completed", **payload}

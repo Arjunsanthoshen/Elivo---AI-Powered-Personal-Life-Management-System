@@ -1,4 +1,5 @@
 import type { User } from '@supabase/supabase-js';
+import { areDatesEqual } from '@/lib/date';
 import { supabase } from '@/lib/supabase';
 
 // These columns are from the live public.profiles and public.profile_items schema.
@@ -109,13 +110,15 @@ export type DetectedSuggestion = {
   field: ProfileField;
   value: string;
   source: string;
+  page?: number;
+  confidence?: number;
 };
 
-// Only existing pending or verified document fields with an explicit profile column match
-// qualify. Family-member documents never supply personal-profile suggestions.
+// Compatibility reader for existing callers. Interactive review uses the authenticated
+// reconciliation service, which compares trusted values and supports additional fields.
 export async function loadSuggestions(userId: string): Promise<DetectedSuggestion[]> {
   const { data: fields, error } = await supabase.from('document_fields')
-    .select('id,document_id,field_name,field_value,normalized_value')
+    .select('id,document_id,field_name,field_value,normalized_value,confidence_score,page_number')
     .eq('owner_user_id', userId).in('review_status', ['pending', 'verified'])
     .in('field_name', Object.values(profileColumns)).order('created_at', { ascending: false });
   if (error) throw error;
@@ -127,7 +130,25 @@ export async function loadSuggestions(userId: string): Promise<DetectedSuggestio
   return fields.flatMap((row) => {
     const field = (Object.keys(profileColumns) as ProfileField[]).find((key) => profileColumns[key] === row.field_name);
     const source = documents.find((document) => document.id === row.document_id);
+    // A local result with no normalized value needs clarification in document review.
+    if (row.confidence_score != null && row.normalized_value == null) return [];
     const value = (row.normalized_value || row.field_value).trim();
-    return field && source && value ? [{ id: row.id, field, value, source: source.title }] : [];
+    return field && source && value ? [{ id: row.id, field, value, source: source.title,
+      ...(row.page_number != null && { page: row.page_number }),
+      ...(row.confidence_score != null && { confidence: row.confidence_score }),
+    }] : [];
   });
+}
+
+export function isSameProfileSuggestion(
+  suggestion: Pick<DetectedSuggestion, 'field' | 'value'>,
+  currentProfile: Partial<ProfileValues> | null | undefined,
+): boolean {
+  if (!currentProfile) return false;
+  const current = currentProfile[suggestion.field];
+  if (!current?.trim()) return false;
+  if (suggestion.field === 'birthDate') {
+    return areDatesEqual(suggestion.value, current);
+  }
+  return suggestion.value.trim() === current.trim();
 }

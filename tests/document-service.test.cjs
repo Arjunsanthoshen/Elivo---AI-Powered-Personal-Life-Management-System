@@ -10,7 +10,8 @@ function load(file, dependencies = {}) {
   new Function('require', 'exports', outputText)(name => { assert.ok(name in dependencies, name); return dependencies[name]; }, exports);
   return exports;
 }
-const data = load('src/components/documents/data.ts');
+const dateUtils = load('src/lib/date.ts');
+const data = load('src/components/documents/data.ts', { '@/lib/date': dateUtils });
 const { createRecoveryJournal } = load('src/components/documents/recovery.ts');
 const user = 'owner-a';
 const id = 'doc-id';
@@ -37,7 +38,7 @@ function memoryStorage() { const values=new Map();return {getItem:async key=>val
 
 test('filter/sort uses real title, category, MIME, status and size',()=>{
   const files=[data.displayFile(row),data.displayFile({...row,id:'2',title:'Insurance Report',document_type:'Insurance',file_size_bytes:500,processing_status:'failed',uploaded_at:'2026-02-01T00:00:00Z'})];
-  assert.deepEqual(data.filterFiles(files,'insurance','Finance','Newest first').map(f=>f.id),['2']);
+  assert.deepEqual(data.filterFiles(files,'insurance','Finance','Newest first').map(f=>f.id),[]);
   assert.deepEqual(data.filterFiles(files,'failed','Insurance','Largest first').map(f=>f.id),['2']);
   assert.deepEqual(data.filterFiles(files,'','All','Oldest first').map(f=>f.id),[id,'2']);
   assert.deepEqual(data.filterFiles(files,'','All','Largest first').map(f=>f.id),['2',id]);
@@ -411,4 +412,91 @@ test('recovery journal retries JSON deletion and retains distinct IDs sharing on
   assert.equal(await journal.recover(),false);
   assert.equal(await createRecoveryJournal(store,user,remove).recover(),true);
   assert.deepEqual(visited,[[object,a],[object,b],[object,a]]);
+});
+
+test('specific and historical document fields have readable labels and preserve stored type keys', () => {
+  assert.equal(data.formatDocumentFieldLabel('driving_licence_number'), 'Driving Licence Number');
+  assert.equal(data.formatDocumentFieldLabel('pan_number'), 'PAN Number');
+  assert.equal(data.formatDocumentFieldLabel('supplier_gstin'), 'Supplier GSTIN');
+  assert.equal(data.formatDocumentFieldLabel('lab_result:hba1c'), 'Lab Result · HbA1c');
+  assert.equal(data.formatDocumentFieldLabel('document_number'), 'Document Number');
+  assert.equal(data.formatDocumentFieldLabel('document_subtype'), 'Document Type');
+  assert.equal(data.formatDocumentFieldValue('document_classification', 'identity_document'), 'Identity Document');
+  assert.equal(data.formatDocumentFieldValue('document_subtype', 'driving_licence'), 'Driving Licence');
+  assert.equal(data.formatDocumentFieldValue('document_subtype', 'pan_card'), 'PAN Card');
+  assert.equal(data.formatDocumentFieldValue('document_classification', 'other'), 'Other Document');
+  assert.equal(data.formatDocumentFieldValue('document_subtype', 'form_16'), 'Form 16');
+  assert.equal(data.formatDocumentFieldValue('document_number', 'ABC_001'), 'ABC_001');
+  const field = {field_name:'document_subtype',field_value:'driving_licence',normalized_value:'driving_licence'};
+  assert.equal(data.documentReviewValue(field, 'Driving Licence'), 'driving_licence');
+  assert.equal(data.documentReviewValue(field, 'Voter ID'), 'voter_id');
+  assert.equal(data.documentReviewValue({...field, normalized_value:'Previously reviewed custom type'}, 'Previously reviewed custom type'), 'Previously reviewed custom type');
+});
+
+test('category-free uploads start pending in the Vault, including family documents', async () => {
+  const pending = {...row, document_type:data.PENDING_CATEGORY};
+  const {service,calls,storageCalls} = setup([ok(null),ok(pending)],{upload:[ok({path:object})]});
+  const uploaded = await service.uploadDocument(user,id,{title:'No category',mimeType:'application/pdf'},pdf);
+  assert.equal(uploaded.category,data.UNCATEGORISED);
+  assert.equal(uploaded.document_type,data.PENDING_CATEGORY);
+  assert.equal(calls[1].steps.find(step=>step[0]==='insert')[1].document_type,data.PENDING_CATEGORY);
+  assert.equal(storageCalls[0].args[0],object);
+  const family = setup([ok({id:'member'}),ok(null),ok({...pending,family_profile_id:'member'})],{upload:[ok({path:object})]});
+  await family.service.uploadDocument(user,id,{title:'Family document',mimeType:'application/pdf',familyProfileId:'member'},pdf);
+  assert.equal(family.calls[2].steps.find(step=>step[0]==='insert')[1].family_profile_id,'member');
+});
+
+test('filters and counts use exclusive categories and show pending and uncertain together', () => {
+  const files = [data.PENDING_CATEGORY, 'Uncategorised', 'Personal', 'Education', 'Finance', 'Insurance', 'Health', 'Other'].map((document_type,index)=>data.displayFile({...row,id:String(index),document_type}));
+  assert.deepEqual(data.categoryCounts(files),{All:8,Personal:1,Finance:1,Health:1,Insurance:1,Education:1,Other:1,Uncategorised:2});
+  assert.deepEqual(data.filterFiles(files,'','Uncategorised','Newest first').map(f=>f.id),['0','1']);
+  assert.deepEqual(data.filterFiles(files,'','Personal','Newest first').map(f=>f.id),['2']);
+  assert.deepEqual(data.filterFiles(files,'','Finance','Newest first').map(f=>f.id),['4']);
+  const updated = [data.applyAssignedCategory(files[0],'Education'), ...files.slice(1)];
+  assert.equal(data.categoryCounts(updated).Uncategorised,1);
+  assert.equal(data.categoryCounts(updated).Education,2);
+  assert.equal(data.applyAssignedCategory(files[1],'Finance'),files[1]);
+  assert.equal(data.applyAssignedCategory(files[2],'Finance'),files[2]);
+  const legacyPath = data.displayFile({...row,document_type:'Finance',storage_path:`${user}/health/${id}.pdf`});
+  assert.equal(data.groupFor(legacyPath),'Finance');
+  const legacyHealth = data.displayFile({...row,document_type:'blood_test',storage_path:`${user}/health/legacy.pdf`});
+  assert.equal(data.groupFor(legacyHealth),'Health');
+});
+
+test('manual category edits can leave a document uncategorised and title-only edits preserve assignment', async () => {
+  const {service,calls} = setup([ok({...row,title:'Renamed',document_type:'Finance'}),ok({...row,document_type:'Uncategorised'})]);
+  await service.editDocument(user,id,'Renamed');
+  assert.deepEqual(calls[0].steps.find(step=>step[0]==='update'),['update',{title:'Renamed'}]);
+  await service.editDocument(user,id,'Renamed',data.UNCATEGORISED);
+  assert.deepEqual(calls[1].steps.find(step=>step[0]==='update'),['update',{title:'Renamed',document_type:data.UNCATEGORISED}]);
+  assert.ok(calls.every(call=>call.steps.some(step=>step[0]==='eq'&&step[1]==='owner_user_id'&&step[2]===user)));
+});
+test('review shows the specific document type once and hides redundant internal classifications', () => {
+  const field = (field_name, field_value, review_status='pending') => ({field_name,field_value,normalized_value:field_value,review_status});
+  const primary = field('document_classification','driving_licence');
+  const parent = field('document_parent_classification','identity_document');
+  const subtype = field('document_subtype','driving_licence');
+  const marker = field('document_analysis_version','1.2');
+  const number = field('driving_licence_number','MH1220200012345');
+  assert.deepEqual(data.documentFieldsForReview([number,subtype,marker,parent,primary]),[primary,number]);
+  const reviewed = {...subtype,review_status:'verified'};
+  assert.deepEqual(data.documentFieldsForReview([number,reviewed,marker,parent,primary]),[reviewed,number]);
+  assert.deepEqual(data.documentFieldsForReview([number,subtype,marker,{...primary,field_value:'identity_document',normalized_value:'identity_document',review_status:'verified'},parent]).map(f=>f.field_name),['document_subtype','driving_licence_number']);
+  assert.deepEqual(data.documentFieldsForReview([number,parent,marker]),[parent,number]);
+});
+
+test('internal review receipts stay outside document display, search, field reads and review writes', async () => {
+  const receipt = {id:'internal',document_id:id,field_name:'document_review_receipt',field_value:'unique-private-receipt-token',normalized_value:null,review_status:'pending',confidence_score:null,page_number:null};
+  const name = {id:'name',document_id:id,field_name:'full_name',field_value:'Fictional Person',normalized_value:'Fictional Person',review_status:'pending',confidence_score:.95,page_number:1};
+  const classification = {...name,id:'type',field_name:'document_classification',field_value:'driving_licence',normalized_value:'driving_licence'};
+  const baseline = [classification,name];
+  assert.deepEqual(data.documentFieldsForReview([...baseline,receipt]),data.documentFieldsForReview(baseline));
+  assert.equal(data.suggestDocumentTitle([...baseline,receipt]),data.suggestDocumentTitle(baseline));
+  assert.deepEqual(data.filterFiles([{...data.displayFile(row),fields:[receipt]}],receipt.field_value,'All','Newest first'),[]);
+  const reader = setup([ok(row),ok([name])]);
+  assert.deepEqual(await reader.service.listDocumentFields(user,id),[name]);
+  assert.ok(reader.calls.at(-1).steps.some(step=>step[0]==='neq'&&step[1]==='field_name'&&step[2]==='document_review_receipt'));
+  const writer = setup([fail()]);
+  await assert.rejects(writer.service.saveDocumentField(user,id,receipt.id,'forged','verified'));
+  assert.ok(writer.calls[0].steps.some(step=>step[0]==='neq'&&step[1]==='field_name'&&step[2]==='document_review_receipt'));
 });

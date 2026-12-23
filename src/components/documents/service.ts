@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import { displayFile, documentDownloadName, mimeExtensions, validateDocumentBytes, type DocumentDraft, type DocumentField, type DocumentRow, type ReviewStatus, type VaultFile } from './data';
+import { displayFile, documentDownloadName, mimeExtensions, PENDING_CATEGORY, DOCUMENT_ANALYSIS_VERSION_FIELD, DOCUMENT_REVIEW_RECEIPT_FIELD, validateDocumentBytes, type DocumentDraft, type DocumentField, type DocumentRow, type ReviewStatus, type VaultFile } from './data';
 
 export const DOCUMENT_BUCKET = 'documents';
 export const PREVIEW_SECONDS = 300;
@@ -70,12 +70,13 @@ export async function getDocument(userId: string, id: string): Promise<VaultFile
 }
 export async function uploadDocument(userId: string, id: string, draft: DocumentDraft, bytes: ArrayBuffer) {
   const issue = validateDocumentBytes(draft.mimeType, bytes);
-  if (issue || !draft.title.trim() || !draft.category.trim()) throw new Error(issue || 'Enter a title and category.');
+  if (issue || !draft.title.trim()) throw new Error(issue || 'Enter a title.');
+  const category = draft.category?.trim() || PENDING_CATEGORY;
   if (draft.familyProfileId) {
     const { data, error } = await supabase.from('family_profiles').select('id').eq('owner_user_id', userId).eq('id', draft.familyProfileId).maybeSingle();
     if (error || !data) throw new Error('The selected family profile is unavailable.');
   }
-  const storagePath = objectPath(userId, id, draft.mimeType, draft.category);
+  const storagePath = objectPath(userId, id, draft.mimeType, category);
   // Retrying the same selected upload after an ambiguous response must not create a second row.
   const previous = await getDocument(userId, id);
   if (previous) return previous;
@@ -100,7 +101,7 @@ export async function uploadDocument(userId: string, id: string, draft: Document
   }
   const { data, error, status } = await supabase.from('documents').insert({
     id, owner_user_id: userId, family_profile_id: draft.familyProfileId || null,
-    title: draft.title.trim(), document_type: draft.category.trim(), storage_path: storagePath,
+    title: draft.title.trim(), document_type: category, storage_path: storagePath,
     mime_type: draft.mimeType, file_size_bytes: bytes.byteLength, processing_status: 'uploaded',
   }).select(columns).single();
   if (!error) return displayFile(data as DocumentRow);
@@ -112,9 +113,10 @@ export async function uploadDocument(userId: string, id: string, draft: Document
   if (status === 0 || status >= 500) throw new UnconfirmedDocumentOperation();
   throw error;
 }
-export async function editDocument(userId: string, id: string, title: string, category: string) {
-  if (!title.trim() || !category.trim()) throw new Error('Enter a title and category.');
-  const { data, error } = await supabase.from('documents').update({ title: title.trim(), document_type: category.trim() })
+export async function editDocument(userId: string, id: string, title: string, category?: string) {
+  if (!title.trim() || (category !== undefined && (!category.trim() || category.trim() === PENDING_CATEGORY))) throw new Error('Enter a title and valid category.');
+  const changes = { title: title.trim(), ...(category !== undefined && { document_type: category.trim() }) };
+  const { data, error } = await supabase.from('documents').update(changes)
     .eq('owner_user_id', userId).eq('id', id).select(columns).single();
   if (error) throw error;
   return displayFile(data as DocumentRow);
@@ -172,7 +174,7 @@ export async function listDocumentFields(userId: string, id: string): Promise<Do
   const pageSize = 500;
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await supabase.from('document_fields').select(fieldColumns).eq('owner_user_id', userId)
-      .eq('document_id', id).order('created_at').order('id').range(offset, offset + pageSize - 1);
+      .eq('document_id', id).neq('field_name', DOCUMENT_ANALYSIS_VERSION_FIELD).neq('field_name', DOCUMENT_REVIEW_RECEIPT_FIELD).order('created_at').order('id').range(offset, offset + pageSize - 1);
     if (error) throw error;
     rows.push(...data as DocumentField[]);
     if (data.length < pageSize) return rows;
@@ -182,7 +184,8 @@ export async function saveDocumentField(userId: string, documentId: string, fiel
   const normalized = value.trim();
   if (status === 'verified' && !normalized) throw new Error('Enter a value before verifying.');
   const { data, error } = await supabase.from('document_fields').update({ normalized_value: normalized || null, review_status: status })
-    .eq('owner_user_id', userId).eq('document_id', documentId).eq('id', fieldId).select(fieldColumns).single();
+    .eq('owner_user_id', userId).eq('document_id', documentId).eq('id', fieldId)
+    .neq('field_name', DOCUMENT_ANALYSIS_VERSION_FIELD).neq('field_name', DOCUMENT_REVIEW_RECEIPT_FIELD).select(fieldColumns).single();
   if (error) throw error;
   return data as DocumentField;
 }

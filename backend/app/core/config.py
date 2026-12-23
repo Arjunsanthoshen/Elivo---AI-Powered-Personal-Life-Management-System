@@ -1,10 +1,11 @@
 from functools import lru_cache
 from typing import Literal
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True)
 
     supabase_url: str = ""
     supabase_anon_key: str = ""
@@ -14,8 +15,12 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
-    document_gemini_mode: Literal["disabled", "synthetic", "paid"] = "disabled"
-    document_gemini_synthetic_sha256: str = ""
+    health_gemini_mode: Literal["disabled", "synthetic", "paid"] = Field(
+        "disabled", validation_alias=AliasChoices("HEALTH_GEMINI_MODE", "DOCUMENT_GEMINI_MODE"),
+    )
+    health_gemini_synthetic_sha256: str = Field(
+        "", validation_alias=AliasChoices("HEALTH_GEMINI_SYNTHETIC_SHA256", "DOCUMENT_GEMINI_SYNTHETIC_SHA256"),
+    )
 
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
     cors_origins: str = "*"

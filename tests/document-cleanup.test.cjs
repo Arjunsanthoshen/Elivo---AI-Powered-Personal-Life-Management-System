@@ -13,8 +13,9 @@ function load(file, dependencies = {}) {
   return exports;
 }
 
-const family = load('src/components/family/data.ts');
-const resume = load('src/constants/resume.ts');
+const dateUtils = load('src/lib/date.ts');
+const family = load('src/components/family/data.ts', { '@/lib/date': dateUtils });
+const resume = load('src/constants/resume.ts', { '@/lib/date': dateUtils });
 
 test('legacy family cleanup removes only exact demo IDs and preserves genuine profiles and dates', () => {
   const genuine = { id: 'member-real', name: 'Anika Rao', relationship: 'Sister' };
@@ -47,7 +48,7 @@ test('empty resume sections omit all fabricated qualifications from PDF output',
 
 test('resume preview and export use actual profile education with HTML escaping', () => {
   const sections = resume.getResumeSections([{ id: 'real', label: 'Degree', value: 'Degree <A>', organization: 'School & College', end_date: '2026-06-01' }]);
-  assert.deepEqual(sections[0].entries, [{ title: 'Degree <A>', detail: 'School & College', date: '2026-06-01' }]);
+  assert.deepEqual(sections[0].entries, [{ title: 'Degree <A>', detail: 'School & College', date: '01-06-2026' }]);
   const html = resume.buildResumeHtml('Owner & Co', 'Target <role>', sections);
   assert.match(html, /Owner &amp; Co/);
   assert.match(html, /Degree &lt;A&gt;/);
@@ -55,8 +56,8 @@ test('resume preview and export use actual profile education with HTML escaping'
   assert.doesNotMatch(html, /<h2>Skills|<h2>Projects|<h2>Internships/);
 });
 
-const documentData = load('src/components/documents/data.ts');
-const health = load('src/components/health/data.ts', { '@/components/documents/data': documentData });
+const documentData = load('src/components/documents/data.ts', { '@/lib/date': dateUtils });
+const health = load('src/components/health/data.ts', { '@/components/documents/data': documentData, '@/lib/date': dateUtils });
 test('completed health documents with no verified values are never labeled verified', () => {
   assert.equal(health.computeOverallStatus('completed', []).status, 'processed');
   assert.equal(health.computeOverallStatus('completed', [{ review_status: 'dismissed' }]).status, 'processed');
@@ -118,7 +119,9 @@ test('Vault upload control is a circular plus button with an accessible name', (
     'expo-router': { router: { push: route => routes.push(route) }, useFocusEffect: () => {}, useLocalSearchParams: () => ({}) },
     'react-native': { Keyboard: { dismiss: () => {} }, Pressable: 'Pressable', View: 'View' },
     '@/components/button': { Button: 'Button' },
+    '@/components/dashboard/controls': { Glyph: 'Glyph' },
     '@/components/documents/data': documentData,
+    '@/components/documents/filter-sheet': { CategoryFilterSheet: 'CategoryFilterSheet' },
     '@/components/documents/ui': { DocumentScreen: 'DocumentScreen', DocumentStatus: 'DocumentStatus', FileRow: 'FileRow', Icon: 'Icon', styles: { center: {} } },
     '@/components/documents/vault': { useVault: () => ({ files: [], processing: {}, checkProcessing: () => {}, refresh: () => {} }) },
     '@/components/form-input': { FormInput: 'FormInput' },
@@ -222,7 +225,7 @@ test('viewer action menu floats under the header and dismisses on outside press,
     '@/constants/theme': { Controls: { radius: 14 } },
     '@/hooks/use-theme': { useTheme: () => ({ card: '#fff', divider: '#ddd', shadow: '#000', icon: '#111', error: '#b32636' }) },
   });
-  const render = canDelete => ViewerMenu({ top: 56, close: () => events.push('close'), select: action => events.push(action), canDelete });
+  const render = (canDelete, canReprocess = canDelete) => ViewerMenu({ top: 56, close: () => events.push('close'), select: action => events.push(action), canDelete, canReprocess });
   const overlay = render(true);
   assert.equal(overlay.props.style.position, 'absolute');
   assert.ok(overlay.props.style.zIndex > 0);
@@ -230,15 +233,16 @@ test('viewer action menu floats under the header and dismisses on outside press,
   assert.equal(anchor.props.style[1].top, 56);
   assert.equal(anchor.props.style[0].alignItems, 'flex-end');
   const rows = anchor.props.children.props.children.props.children;
-  assert.deepEqual(rows.map(row => row.props.accessibilityLabel), ['Share', 'Download', 'Review extracted information', 'Edit document', 'Delete document']);
-  assert.equal(rows[4].props.style({ pressed: false })[1].borderTopWidth, 1);
-  assert.equal(rows[4].props.children[0].props.color, '#b32636');
+  assert.deepEqual(rows.map(row => row.props.accessibilityLabel), ['Share', 'Download', 'Review extracted information', 'Reprocess document', 'Edit document', 'Delete document']);
+  assert.equal(rows[5].props.style({ pressed: false })[1].borderTopWidth, 1);
+  assert.equal(rows[5].props.children[0].props.color, '#b32636');
   backdrop.props.onPress();
   assert.equal(hardwareBack(), true);
   rows[1].props.onPress();
   assert.deepEqual(events, ['close', 'close', 'close', 'download']);
   const processingRows = render(false).props.children[1].props.children.props.children.props.children;
-  assert.equal(processingRows[4].props.disabled, true);
+  assert.equal(processingRows[3].props.disabled, true);
+  assert.equal(processingRows[5].props.disabled, true);
 });
 
 test('viewer keeps preview and opening controls while overflow actions retain existing handlers', async () => {
@@ -282,7 +286,7 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
     },
     '@/components/documents/service': { signedDocumentUrl: async (owner, id) => { assert.equal(owner, 'owner'); assert.equal(id, file.id); return 'private-link'; } },
     '@/components/documents/ui': { CategoryPicker: 'CategoryPicker', DocumentStatus: 'DocumentStatus', icons: {} },
-    '@/components/documents/vault': { useVault: () => ({ files: [file], processing: {}, checkProcessing: () => {}, refresh: () => {}, edit: async (...args) => events.push(['edit', ...args]), remove: async record => events.push(['delete', record.id]) }) },
+    '@/components/documents/vault': { useVault: () => ({ files: [file], processing: {}, checkProcessing: () => {}, startProcessing: (...args) => events.push(['reprocess', ...args]), refresh: () => {}, edit: async (...args) => events.push(['edit', ...args]), remove: async record => events.push(['delete', record.id]) }) },
     '@/components/documents/viewer-menu': { ViewerMenu: 'ViewerMenu' }, '@/components/form-input': { FormInput: 'FormInput' },
     '@/components/themed-text': { ThemedText: 'ThemedText' }, '@/constants/theme': { MaxContentWidth: 800, Spacing: { two: 8, three: 16 }, Typography: {} },
     '@/hooks/use-card-style': { useCardStyle: () => ({}) }, '@/hooks/use-theme': { useTheme: () => ({}) },
@@ -308,12 +312,15 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
   tree = openMenu(render());
   menuOf(tree).props.close(); menuOf(tree).props.select('review');
   tree = openMenu(render());
+  menuOf(tree).props.close(); menuOf(tree).props.select('reprocess');
+  tree = openMenu(render());
   menuOf(tree).props.close(); menuOf(tree).props.select('delete');
   tree = render();
   assert.equal(tree.props.children[1].props.title, 'Delete Document?');
   assert.deepEqual(events, [
     ['share', 'doc-id', 'private-link'], ['download', 'doc-id', 'private-link'],
     ['navigate', { pathname: '/documents/review', params: { id: 'doc-id' } }],
+    ['reprocess', 'doc-id', true],
   ]);
   const confirm = tree.props.children[1].props.children[0].props.children[1];
   assert.equal(confirm.props.label, 'Confirm Deletion');
@@ -654,4 +661,9 @@ test('PDF DOM ignores rejected progress notifications and stops bridge reads aft
     if (originalLocation === undefined) delete global.location;
     else global.location = originalLocation;
   }
+});
+test('synced family birthday changes replace only the automatic date and preserve manual events', () => {
+  const dates=[{id:'date-f1',memberId:'f1',title:'Birthday',date:'2000-01-01'},{id:'manual',memberId:'f1',title:'School event',date:'2027-01-01'},{id:'date-f2',memberId:'f2',title:'Birthday',date:'2001-01-01'}];
+  assert.deepEqual(family.datesForSyncedMember(dates,'f1',{id:'f1',birthday:'2000-02-02'}),[dates[1],{id:'date-f1',memberId:'f1',title:'Birthday',date:'2000-02-02'}]);
+  assert.deepEqual(family.datesForSyncedMember(dates,'f1'),dates.slice(0,2));
 });

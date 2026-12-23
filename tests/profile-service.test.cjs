@@ -7,6 +7,10 @@ const ts = require('typescript');
 
 const source = fs.readFileSync(path.join(__dirname, '../src/components/profile/service.ts'), 'utf8');
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+const dateSource = fs.readFileSync(path.join(__dirname, '../src/lib/date.ts'), 'utf8');
+const { outputText: dateOutputText } = ts.transpileModule(dateSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+const dateUtils = {};
+new Function('exports', dateOutputText)(dateUtils);
 const user = { id: 'owner-a', user_metadata: { full_name: 'Registration Name' } };
 const row = { user_id: user.id, full_name: null, date_of_birth: null, phone: null, address_line: null, city: null, state: null, postal_code: null, country: null };
 
@@ -25,6 +29,7 @@ function setup(responses) {
   });
   const exports = {};
   new Function('require', 'exports', outputText)((name) => {
+    if (name === '@/lib/date') return dateUtils;
     assert.equal(name, '@/lib/supabase');
     return { supabase: client };
   }, exports);
@@ -101,6 +106,14 @@ test('suggestions show actual pending own-document values only and never write a
   }
 });
 
+test('local suggestions retain normalized values, page and confidence, and ambiguous dates await review', async () => {
+  const { service } = setup([{ data: [
+    { id: '1', document_id: 'self', field_name: 'phone', field_value: '+1 202 555 0101', normalized_value: '+12025550101', confidence_score: 0.96, page_number: 2 },
+    { id: '2', document_id: 'self', field_name: 'date_of_birth', field_value: '01/02/2000', normalized_value: null, confidence_score: 0.81, page_number: 1 },
+  ] }, { data: [{ id: 'self', title: 'Own document' }] }]);
+  assert.deepEqual(await service.loadSuggestions(user.id), [{ id: '1', field: 'phone', value: '+12025550101', source: 'Own document', page: 2, confidence: 0.96 }]);
+});
+
 test('new education entries carry owner and category and optional fields are null', async () => {
   const entry = { id: 'new-id', label: 'Degree', value: 'BSc', organization: null, end_date: null };
   const { service, calls } = setup([{ data: entry }]);
@@ -115,4 +128,16 @@ test('no pending detections yields an empty review without a document lookup', a
   const { service, calls } = setup([{ data: [] }]);
   assert.deepEqual(await service.loadSuggestions(user.id), []);
   assert.equal(calls.length, 1);
+});
+
+test('specific identifier and subtype rows do not become personal profile suggestions', async () => {
+  const { service, calls } = setup([{ data: [
+    { id: 'name', document_id: 'identity', field_name: 'full_name', field_value: 'Fictional Person', normalized_value: 'Fictional Person', confidence_score: 0.96, page_number: 1 },
+    { id: 'licence', document_id: 'identity', field_name: 'driving_licence_number', field_value: 'DL-TEST-1', normalized_value: 'DL-TEST-1', confidence_score: 0.96, page_number: 1 },
+    { id: 'subtype', document_id: 'identity', field_name: 'document_subtype', field_value: 'driving_licence', normalized_value: 'driving_licence', confidence_score: 0.95, page_number: 1 },
+    { id: 'old', document_id: 'identity', field_name: 'document_number', field_value: 'TEST-1', normalized_value: 'TEST-1', confidence_score: 0.95, page_number: 1 },
+  ] }, { data: [{ id: 'identity', title: 'Sample identity' }] }]);
+  assert.deepEqual(await service.loadSuggestions(user.id), [{ id: 'name', field: 'name', value: 'Fictional Person', source: 'Sample identity', page: 1, confidence: 0.96 }]);
+  assert.match(calls[0].url.searchParams.get('field_name'), /full_name/);
+  assert.doesNotMatch(calls[0].url.searchParams.get('field_name'), /document_subtype|driving_licence_number|document_number/);
 });

@@ -3,7 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { useSession } from '@/auth/session';
 import { createRecoveryJournal } from './recovery';
-import type { DocumentDraft, VaultFile } from './data';
+import { applyAssignedCategory, PENDING_CATEGORY, type DocumentDraft, type VaultFile } from './data';
 import { getProcessingState, isProcessing, processDocument, type ProcessingState } from './processing';
 import { deleteDocumentRow, editDocument, listDocuments, removeUnreferencedObject, UnconfirmedDocumentOperation, uploadDocument } from './service';
 
@@ -12,10 +12,10 @@ type VaultState = {
   busy: boolean; cleanupPending: boolean; version: number;
   refresh: () => Promise<void>; retryCleanup: () => Promise<void>;
   upload: (draft: DocumentDraft, bytes: ArrayBuffer, id?: string) => Promise<VaultFile>;
-  edit: (id: string, title: string, category: string) => Promise<void>;
+  edit: (id: string, title: string, category?: string) => Promise<void>;
   remove: (file: VaultFile) => Promise<boolean>;
   processing: Record<string, ProcessingState & { running?: boolean }>;
-  startProcessing: (id: string) => void;
+  startProcessing: (id: string, reprocess?: boolean) => void;
   checkProcessing: (id: string) => void;
 };
 const VaultContext = createContext<VaultState | null>(null);
@@ -55,7 +55,16 @@ export function VaultProvider({ children }: PropsWithChildren) {
     }
   }, [userId]);
 
-  const startProcessing = useCallback((id: string) => {
+  const syncAssignedCategory = useCallback((id: string, state: ProcessingState) => {
+    if (state.stage !== 'completed' || !state.documentType || state.documentType === PENDING_CATEGORY) return;
+    setFiles(current => {
+      const file = current.find(item => item.id === id);
+      if (!file || file.document_type !== PENDING_CATEGORY) return current;
+      return current.map(item => item.id === id ? applyAssignedCategory(item, state.documentType) : item);
+    });
+  }, []);
+
+  const startProcessing = useCallback((id: string, reprocess = false) => {
     if (!userId || !alive.current || jobs.current.has(id)) return;
     checks.current.get(id)?.abort();
     checks.current.delete(id);
@@ -65,8 +74,9 @@ export function VaultProvider({ children }: PropsWithChildren) {
     void processDocument(userId, id, controller.signal, state => {
       if (alive.current && !controller.signal.aborted) {
         setProcessing(previous => ({ ...previous, [id]: { ...state, running: true } }));
+        syncAssignedCategory(id, state);
       }
-    }).finally(() => {
+    }, undefined, reprocess).finally(() => {
       if (jobs.current.get(id) !== controller) return;
       jobs.current.delete(id);
       if (alive.current && !controller.signal.aborted) {
@@ -75,7 +85,7 @@ export function VaultProvider({ children }: PropsWithChildren) {
         void refresh();
       }
     });
-  }, [refresh, userId]);
+  }, [refresh, syncAssignedCategory, userId]);
 
   const checkProcessing = useCallback((id: string) => {
     if (!userId || !alive.current || jobs.current.has(id) || checks.current.has(id)) return;
@@ -84,7 +94,8 @@ export function VaultProvider({ children }: PropsWithChildren) {
     void getProcessingState(userId, id, controller.signal).then(state => {
       if (!alive.current || controller.signal.aborted) return;
       setProcessing(previous => ({ ...previous, [id]: state }));
-      if (isProcessing(state.stage)) startProcessing(id);
+      syncAssignedCategory(id, state);
+      if (isProcessing(state.stage) || state.stage === 'uploaded' || state.stage === 'text_ready') startProcessing(id);
     }, error => {
       if (alive.current && !controller.signal.aborted) {
         setProcessing(previous => ({ ...previous, [id]: { stage: previous[id]?.stage ?? 'uploaded', error: error instanceof Error ? error.message : 'Could not check processing status.' } }));
@@ -92,7 +103,7 @@ export function VaultProvider({ children }: PropsWithChildren) {
     }).finally(() => {
       if (checks.current.get(id) === controller) checks.current.delete(id);
     });
-  }, [startProcessing, userId]);
+  }, [startProcessing, syncAssignedCategory, userId]);
 
   const settleJournal = useCallback(async () => {
     try {

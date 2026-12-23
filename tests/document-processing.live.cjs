@@ -9,8 +9,9 @@ function load(file,dependencies={}){
   const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
   const exports={};new Function('require','exports',code)(name=>dependencies[name],exports);return exports;
 }
-const data=load('src/components/documents/data.ts');
-const deps={'@/lib/supabase':{supabase:client},'./data':data,'@/lib/api-url':{API_BASE_URL:input.api}};
+const dateUtils=load('src/lib/date.ts');
+const data=load('src/components/documents/data.ts',{'@/lib/date':dateUtils});
+const deps={'@/lib/date':dateUtils,'@/lib/supabase':{supabase:client},'./data':data,'@/lib/api-url':{API_BASE_URL:input.api}};
 const vault=load('src/components/documents/service.ts',deps);
 const processing=load('src/components/documents/processing.ts',deps);
 const profile=load('src/components/profile/service.ts',deps);
@@ -21,29 +22,38 @@ async function run(){
   assert.equal(signed.user.id,input.owner);
   for(const fixture of input.fixtures){
     const bytes=Buffer.from(fixture.bytes,'base64');
-    const file=await vault.uploadDocument(input.owner,fixture.id,{title:fixture.kind,category:fixture.category,mimeType:'application/pdf'},bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
+    const file=await vault.uploadDocument(input.owner,fixture.id,{title:fixture.kind,mimeType:'application/pdf'},bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
     assert.equal(file.processing_status,'uploaded');
+    assert.equal(file.document_type,data.PENDING_CATEGORY);
     const stages=[];
     await processing.processDocument(input.owner,file.id,new AbortController().signal,state=>stages.push(state));
     assert.equal(stages.at(-1).stage,fixture.expected,JSON.stringify(stages.at(-1)));
     assert.ok(stages.some(s=>s.stage==='extracting'));
+    const classifiedFile=await vault.getDocument(input.owner,file.id);
+    assert.equal(classifiedFile.category,fixture.expected_category);
     const fields=await vault.listDocumentFields(input.owner,file.id);
     if(fixture.expected==='completed'){
       assert.ok(stages.some(s=>s.stage==='analyzing'));
       const name=fields.find(f=>f.field_name==='full_name'), city=fields.find(f=>f.field_name==='city');
       assert.ok(name && city);
-      assert.ok(fields.every(f=>f.review_status==='pending' && f.page_number===1));
+      assert.ok(fields.every(f=>f.review_status==='pending' && f.page_number===1 && typeof f.confidence_score==='number'));
       await vault.saveDocumentField(input.owner,file.id,name.id,'Synthetic Reviewed Name','verified');
       await vault.saveDocumentField(input.owner,file.id,city.id,city.field_value,'dismissed');
       const suggestions=await profile.loadSuggestions(input.owner);
       assert.ok(suggestions.some(s=>s.id===name.id && s.value==='Synthetic Reviewed Name'));
       assert.ok(!suggestions.some(s=>s.id===city.id));
-      await processing.processDocument(input.owner,file.id,new AbortController().signal,()=>{});
+      await vault.editDocument(input.owner,file.id,file.name,'Uncategorised');
+      const reprocessed=[];
+      await processing.processDocument(input.owner,file.id,new AbortController().signal,state=>reprocessed.push(state),undefined,true);
+      assert.equal(reprocessed.at(-1).stage,'completed');
+      assert.ok(!reprocessed.at(-1).error && reprocessed.some(s=>s.stage==='analyzing'));
+      assert.equal((await vault.getDocument(input.owner,file.id)).document_type,'Uncategorised');
       const after=await vault.listDocumentFields(input.owner,file.id);
       assert.equal(after.length,fields.length);
+      assert.ok(!after.some(f=>f.field_name===data.DOCUMENT_ANALYSIS_VERSION_FIELD));
       assert.equal(after.find(f=>f.id===name.id).normalized_value,'Synthetic Reviewed Name');
       assert.equal(after.find(f=>f.id===city.id).review_status,'dismissed');
-      console.log('PASS mobile service upload → text → Gemini, pending fields, review, profile suggestions and idempotence');
+      console.log('PASS mobile service upload → text → local rules, pending fields, review, profile suggestions and idempotence');
     }else{
       assert.equal(fields.length,0);
       assert.ok(!stages.some(s=>s.stage==='analyzing'));

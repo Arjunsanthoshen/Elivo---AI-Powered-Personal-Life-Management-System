@@ -1,4 +1,5 @@
 import { emailError } from '@/auth/validation';
+import { parseDisplayDate, parseIsoDate, todayIsoLocal } from '@/lib/date';
 import type { EducationValues, ProfileField } from './service';
 
 export const labels = {
@@ -29,11 +30,10 @@ export function validate(field: Field, input: string, required = false) {
   if (field === 'phone' && (!/^\+?[\d ()-]+$/.test(value) || !/^\d{7,15}$/.test(value.replace(/\D/g, ''))))
     return 'Enter a phone number with 7 to 15 digits.';
   if (field === 'birthDate' || field === 'graduationDate') {
-    const date = new Date(value + 'T00:00:00');
-    const [y, m, d] = value.split('-').map(Number);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || y < 1900 || date.getFullYear() !== y ||
-      date.getMonth() !== m - 1 || date.getDate() !== d || (field === 'birthDate' && date > new Date()))
-      return field === 'birthDate' ? 'Use a valid past date in YYYY-MM-DD format.' : 'Use a valid date in YYYY-MM-DD format.';
+    const iso = parseDisplayDate(value);
+    const parts = parseIsoDate(iso);
+    if (!iso || !parts || parts.year < 1900 || (field === 'birthDate' && iso > todayIsoLocal()))
+      return field === 'birthDate' ? 'Use a valid past date in DD-MM-YYYY format.' : 'Use a valid date in DD-MM-YYYY format.';
   }
   if ((field === 'name' || field === 'city') && !/\p{L}/u.test(value)) return 'Include at least one letter.';
 }

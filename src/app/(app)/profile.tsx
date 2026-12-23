@@ -9,12 +9,14 @@ import { groupFor } from '@/components/documents/data';
 import { ModuleScreen, styles, Icon } from '@/components/module-screen';
 import { groups } from '@/components/profile/fields';
 import { useProfile } from '@/components/profile/provider';
+import { TrustedItems } from '@/components/profile/trusted-items';
 import { FieldIcon, ProfileStatus } from '@/components/profile/ui';
 import { ThemedText } from '@/components/themed-text';
 import { avatars } from '@/constants/dashboard';
 import { Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
+import { formatDisplayDate } from '@/lib/date';
 
 export default function Profile() {
   const { prefs } = usePreferences();
@@ -25,7 +27,7 @@ export default function Profile() {
   const card = useCardStyle();
   const personal = profile.data;
   const categories = personal ? [
-    ['personal', 'Personal Details', 'name', groups.personal.map((field) => personal[field])],
+    ['personal', 'Personal Details', 'name', groups.personal.map((field) => field === 'birthDate' ? formatDisplayDate(personal[field], personal[field]) : personal[field])],
     ['contact', 'Contact', 'phone', [email, ...groups.contact.map((field) => personal[field])]],
   ] as const : [];
   return (
@@ -55,7 +57,7 @@ export default function Profile() {
           <View style={[card, { paddingVertical: 7 }]}>
             {education.data.map((entry) => (
               <Row key={entry.id} leading={<FieldIcon field="degree" size={30} />} title="Education"
-                detail={[entry.value, entry.organization, entry.end_date].filter(Boolean).join(' • ')}
+                detail={[entry.value, entry.organization, entry.end_date ? formatDisplayDate(entry.end_date, entry.end_date) : ''].filter(Boolean).join(' • ')}
                 onPress={() => router.push({ pathname: '/edit-information', params: { group: 'education', itemId: entry.id } })} />
             ))}
             <Row leading={<FieldIcon field="degree" size={30} />} title="Add Education"
@@ -64,6 +66,7 @@ export default function Profile() {
           </View>
         )}
       </View>
+      <TrustedItems />
       <Pressable accessibilityRole="button" onPress={() => router.push('/edit-information')}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'center', minHeight: 40 }}>
         <Icon name="edit" color="accent" size={18} />

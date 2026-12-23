@@ -5,9 +5,11 @@ import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
 import { isProcessing, processingLabel, processingMessage, type ProcessingState } from './processing';
 
-export function ProcessingCard({ state, onRetry }: {
+export function ProcessingCard({ state, onRetry, onReprocess, reprocessDisabled }: {
   state?: ProcessingState & { running?: boolean };
   onRetry: () => void;
+  onReprocess?: () => void;
+  reprocessDisabled?: boolean;
 }) {
   const theme = useTheme();
   const card = useCardStyle();
@@ -18,7 +20,7 @@ export function ProcessingCard({ state, onRetry }: {
   const complete = stage === 'completed';
   const message = state && processingMessage(state);
   const retryLabel = state?.error || stage === 'extraction_failed' || stage === 'analysis_failed'
-    ? 'Retry Processing' : stage === 'analysis_blocked' && state?.reason !== 'input_limit' ? 'Check availability' : stage === 'text_ready'
+    ? 'Retry Processing' : stage === 'analysis_blocked' && state?.reason !== 'input_limit' ? 'Retry Processing' : stage === 'text_ready'
       ? 'Continue Analysis' : stage === 'uploaded' ? 'Start Processing' : undefined;
   return <View style={[card, { padding: 14, gap: 8 }]} accessibilityLiveRegion="polite">
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -30,6 +32,7 @@ export function ProcessingCard({ state, onRetry }: {
       <View style={{ flex: 1, height: 5, borderRadius: 3, backgroundColor: complete ? theme.accent : theme.divider }} />
     </View>}
     {message && <ThemedText type="small" themeColor={state?.error || stage?.endsWith('_failed') ? 'error' : 'textSecondary'}>{message}</ThemedText>}
-    {!!retryLabel && !busy && <Button label={retryLabel} variant="outline" onPress={onRetry} />}
+    {!!retryLabel && !busy && <Button label={retryLabel} variant="outline" disabled={reprocessDisabled} onPress={onRetry} />}
+    {complete && !busy && !retryLabel && onReprocess && <Button label="Reprocess Document" variant="outline" disabled={reprocessDisabled} onPress={onReprocess} />}
   </View>;
 }

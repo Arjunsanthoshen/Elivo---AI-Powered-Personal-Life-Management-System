@@ -11,7 +11,7 @@ function load(file, dependencies = {}) {
   new Function('require', 'exports', code)(name => dependencies[name], exports);
   return exports;
 }
-const data = load('src/components/documents/data.ts');
+const data = load('src/components/documents/data.ts', { '@/lib/date': load('src/lib/date.ts') });
 const service = load('src/components/documents/service.ts', { '@/lib/supabase': { supabase: client }, './data': data });
 const { createRecoveryJournal } = load('src/components/documents/recovery.ts');
 const values = new Map();

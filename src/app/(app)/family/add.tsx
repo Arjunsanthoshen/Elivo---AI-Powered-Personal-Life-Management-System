@@ -23,6 +23,7 @@ export default function AddFamilyMemberScreen() {
   const [relationshipOpen, setRelationshipOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   async function submit() {
     if (saving) return;
@@ -30,9 +31,12 @@ export default function AddFamilyMemberScreen() {
     setNameError(cleanName ? '' : 'Enter the member’s name.');
     setRelationshipError(relationship ? '' : 'Select a relationship.');
     if (!cleanName || !relationship) return;
-    setSaving(true);
-    await addMember({ name: cleanName, relationship, ...(birthday ? { birthday } : {}) });
-    router.replace('/family');
+    setSaving(true); setSaveError('');
+    try {
+      await addMember({ name: cleanName, relationship, ...(birthday ? { birthday } : {}) });
+      router.replace('/family');
+    } catch { setSaveError('Couldn’t save this family member. Check your connection and try again.'); }
+    finally { setSaving(false); }
   }
 
   return (
@@ -58,6 +62,7 @@ export default function AddFamilyMemberScreen() {
           </Pressable>
         </View>
       </View>
+      {!!saveError && <ThemedText accessibilityRole="alert" themeColor="error">{saveError}</ThemedText>}
       <Button label={saving ? 'Saving…' : 'Save Member'} onPress={submit} disabled={saving} />
       <ChoiceModal visible={relationshipOpen} title="Select relationship" options={relationships} selected={relationship} onSelect={(value) => { setRelationship(value); setRelationshipError(''); setRelationshipOpen(false); }} onClose={() => setRelationshipOpen(false)} />
       <CalendarModal visible={calendarOpen} value={birthday} allowClear onSelect={(value) => { setBirthday(value); setCalendarOpen(false); }} onClose={() => setCalendarOpen(false)} />

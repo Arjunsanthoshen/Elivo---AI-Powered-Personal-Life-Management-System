@@ -1,5 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { View } from 'react-native';
+import { Button } from '@/components/button';
 import { useFamily } from '@/components/family/store';
 import { FamilyHero, FamilyScreen } from '@/components/family/ui';
 import { DocumentStatus, FileRow } from '@/components/documents/ui';
@@ -16,6 +17,7 @@ export default function FamilyDocumentsScreen() {
   const documents = documentsForMember(member.id);
   return <FamilyScreen back>
     <FamilyHero title="Documents" subtitle={`${member.name}’s family documents`} icon="▤" />
+    {/^[0-9a-f-]{36}$/i.test(member.id) && <Button label="Add Document" onPress={() => router.push({ pathname: '/documents/upload', params: { familyProfileId: member.id } })} />}
     <DocumentStatus loading={loading} error={error} retry={() => void refreshVault()} />
     {documents.length > 0 ? <View style={{ gap: 8 }}>
       {documents.map(document => <FileRow key={document.id} file={document} onPress={() => router.push({ pathname: '/documents/viewer', params: { id: document.id } })} />)}

@@ -20,9 +20,10 @@ function loadModule(file, client, dependencies = {}) {
   new Function('require', 'exports', code)(name => name === '@/lib/supabase' ? { supabase: client } : dependencies[name], exports);
   return exports;
 }
-const model = loadModule('src/components/documents/data.ts');
+const dateUtils = loadModule('src/lib/date.ts');
+const model = loadModule('src/components/documents/data.ts', undefined, { '@/lib/date': dateUtils });
 const service = client => loadModule('src/components/documents/service.ts', client, { './data': model });
-const profile = client => loadModule('src/components/profile/service.ts', client);
+const profile = client => loadModule('src/components/profile/service.ts', client, { '@/lib/date': dateUtils });
 const checked = response => { if (response.error) throw response.error; return response.data; };
 const accounts = []; const outcomes = []; const cleanup = [];
 const journal = path.join(require('node:os').tmpdir(), `elivo-vault-live-${randomUUID()}.json`);
@@ -90,7 +91,7 @@ async function run() {
       await a.service.deleteDocumentRow(a.id,mockId,mockPath);
     });
     await test('Retrying the same upload ID/path returns the original document without duplicate metadata',async()=>{assert.equal((await a.service.uploadDocument(a.id,pa.id,{title:pa.title,category:pa.category,mimeType:'application/pdf'},pdf)).id,pa.id);assert.equal((await a.service.listDocuments(a.id)).filter(f=>f.id===pa.id).length,1);});
-    await test('Metadata editing and persistence; title/category and status search/filter/sort',async()=>{pa=await a.service.editDocument(a.id,pa.id,'Renamed Certificate','Insurance');const docs=await a.service.listDocuments(a.id);assert.equal(docs.find(f=>f.id===pa.id).name,'Renamed Certificate');assert.equal(model.filterFiles(docs,'certificate','Finance','Title A–Z').length,1);assert.equal(model.filterFiles(docs,'uploaded','All','Largest first').length,docs.length);});
+    await test('Metadata editing and persistence; title/category and status search/filter/sort',async()=>{pa=await a.service.editDocument(a.id,pa.id,'Renamed Certificate','Insurance');const docs=await a.service.listDocuments(a.id);assert.equal(docs.find(f=>f.id===pa.id).name,'Renamed Certificate');assert.equal(model.filterFiles(docs,'certificate','Insurance','Title A–Z').length,1);assert.equal(model.filterFiles(docs,'uploaded','All','Largest first').length,docs.length);});
     await test('Health query excludes unrelated Vault PDF and includes Health upload',async()=>{const rows=checked(await a.client.from('documents').select('id').eq('owner_user_id',a.id).or(`storage_path.like.${a.id}/health/%,document_type.eq.Health`));assert.deepEqual(rows.map(row=>row.id),[health.id]);});
     await test('Account switch on same publishable-key client isolates metadata',async()=>{const client=publicClient(), s=service(client);checked(await client.auth.signInWithPassword({email:a.email,password:a.password}));assert.equal((await s.listDocuments(a.id)).length,2);checked(await client.auth.signOut({scope:'local'}));checked(await client.auth.signInWithPassword({email:b.email,password:b.password}));assert.equal((await s.listDocuments(b.id)).length,1);assert.deepEqual(await s.listDocuments(a.id),[]);checked(await client.auth.signOut({scope:'local'}));});
     await test('Family-linked Health upload is visible only in the selected owned family profile',async()=>{

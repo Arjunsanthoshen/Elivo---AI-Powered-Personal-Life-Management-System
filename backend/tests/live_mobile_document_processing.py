@@ -12,8 +12,6 @@ import pymupdf
 import uvicorn
 
 from app.main import app
-from app.services.document_intelligence import synthetic_digest
-from app.services.text_extraction import extract_pages
 from live_document_extraction import ROOT, create_account, cleanup, settings
 
 
@@ -24,22 +22,21 @@ def pdf(text):
 
 
 def run():
-    approved = pdf("SYNTHETIC IDENTITY DOCUMENT\nFull Name: Fictional Placeholder\nCity: Imaginary City\nDocument Number: TEST-000")
-    blocked = pdf("SYNTHETIC HEALTH REPORT\nReference Number: FICTITIOUS-001")
+    identity = pdf("NATIONAL ID\nFull Name: Fictional Placeholder\nCity: Imaginary City\nDocument Number: TEST-000")
+    health_report = pdf("MEDICAL REPORT\nPatient Name: Fictional Patient\nCity: Imaginary City\nPatient ID: FICTITIOUS-001")
+    uncertain = pdf("Unlabelled notes\nFull Name: Fictional Placeholder\nCity: Imaginary City")
     invalid = b"%PDF-1.4\nsynthetic invalid document"
-    settings.document_gemini_mode = "synthetic"
-    settings.document_gemini_synthetic_sha256 = synthetic_digest(extract_pages(approved, "application/pdf"))
     account = create_account()
     fixtures = []
     for kind, category, body, expected in [
-        ("Fictional identity", "Personal", approved, "completed"),
-        ("Fictional health report", "Health", blocked, "analysis_blocked"),
-        ("Synthetic invalid file", "Personal", invalid, "extraction_failed"),
+        ("Fictional identity", "Personal", identity, "completed"),
+        ("Fictional health report", "Health", health_report, "completed"),
+        ("Uncertain note", "Uncategorised", uncertain, "completed"),
+        ("Synthetic invalid file", "Uncategorised", invalid, "extraction_failed"),
     ]:
         doc_id = str(uuid4())
-        folder = "health" if category == "Health" else "vault"
-        account["paths"].extend([f"{account['id']}/{folder}/{doc_id}.pdf", f"{account['id']}/.elivo-extraction/{doc_id}.json"])
-        fixtures.append({"id": doc_id, "kind": kind, "category": category, "bytes": base64.b64encode(body).decode(), "expected": expected})
+        account["paths"].extend([f"{account['id']}/vault/{doc_id}.pdf", f"{account['id']}/.elivo-extraction/{doc_id}.json"])
+        fixtures.append({"id": doc_id, "kind": kind, "expected_category": category, "bytes": base64.b64encode(body).decode(), "expected": expected})
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

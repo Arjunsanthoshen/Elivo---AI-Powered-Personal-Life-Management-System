@@ -10,16 +10,18 @@ const actions = [
   { key: 'share', label: 'Share', ios: 'square.and.arrow.up', icon: 'share' },
   { key: 'download', label: 'Download', ios: 'arrow.down.to.line', icon: 'download' },
   { key: 'review', label: 'Review extracted information', ios: 'text.viewfinder', icon: 'document_scanner' },
+  { key: 'reprocess', label: 'Reprocess document', ios: 'arrow.clockwise', icon: 'refresh' },
   { key: 'edit', label: 'Edit document', ios: 'pencil', icon: 'edit' },
   { key: 'delete', label: 'Delete document', ios: 'trash', icon: 'delete' },
 ] as const;
 export type ViewerAction = (typeof actions)[number]['key'];
 
-export function ViewerMenu({ top, close, select, canDelete }: {
+export function ViewerMenu({ top, close, select, canDelete, canReprocess = canDelete }: {
   top: number;
   close: () => void;
   select: (action: ViewerAction) => void;
   canDelete: boolean;
+  canReprocess?: boolean;
 }) {
   const theme = useTheme();
   useFocusEffect(useCallback(() => {
@@ -35,7 +37,7 @@ export function ViewerMenu({ top, close, select, canDelete }: {
           <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }} contentContainerStyle={{ paddingVertical: 4 }}>
             {actions.map(action => {
               const danger = action.key === 'delete';
-              const disabled = danger && !canDelete;
+              const disabled = (danger && !canDelete) || (action.key === 'reprocess' && !canReprocess);
               return (
                 <Pressable
                   key={action.key}

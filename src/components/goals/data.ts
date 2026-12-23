@@ -1,3 +1,5 @@
+import { formatDisplayDate, parseDisplayDate } from '@/lib/date';
+
 export type GoalActivity = {
   id: string;
   amount: number;
@@ -51,24 +53,9 @@ export function formatMoneyInput(value: string) {
 }
 
 export function formatGoalDate(value: string) {
-  const date = new Date(`${value}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en-IN', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(date);
+  return formatDisplayDate(value, value);
 }
 
 export function parseGoalDate(value: string) {
-  const match = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(value.trim());
-  if (!match) return null;
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  const year = Number(match[3]);
-  const date = new Date(year, month - 1, day, 12);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
-    return null;
-  }
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return parseDisplayDate(value);
 }

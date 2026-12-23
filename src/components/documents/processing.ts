@@ -6,7 +6,7 @@ export const processingStages = [
   'analysis_failed', 'analysis_blocked', 'completed', 'health_workflow', 'health_processing',
 ] as const;
 export type ProcessingStage = typeof processingStages[number];
-export type ProcessingState = { stage: ProcessingStage; reason?: string; error?: string };
+export type ProcessingState = { stage: ProcessingStage; reason?: string; error?: string; documentType?: string };
 
 const activeStages: ProcessingStage[] = ['extracting', 'analyzing', 'health_processing'];
 export const isProcessing = (stage?: ProcessingStage) => stage !== undefined && activeStages.includes(stage);
@@ -29,11 +29,9 @@ export function processingLabel(stage: ProcessingStage) {
 export function processingMessage(state: ProcessingState) {
   if (state.error) return state.error;
   if (state.stage === 'analysis_blocked' && state.reason === 'input_limit') return 'Text is saved. This document exceeds the analysis limit. Split it into smaller files to analyze them.';
-  if (state.stage === 'analysis_blocked') return 'Text is saved privately. AI analysis is available only for approved synthetic documents or an eligible paid backend.';
+  if (state.stage === 'analysis_blocked') return 'Text is saved privately. Check that the backend is running the current version.';
   if (state.stage === 'extraction_failed') return 'Text extraction could not finish. Your uploaded file is still available.';
-  if (state.stage === 'analysis_failed') return state.reason === 'rate_limit'
-    ? 'The AI service reached its rate limit. Wait before retrying. Extracted text is saved.'
-    : 'Structured analysis could not finish. Extracted text is saved and can be retried.';
+  if (state.stage === 'analysis_failed') return 'Structured analysis could not finish. Extracted text is saved and can be retried.';
   if (state.stage === 'health_workflow') return 'This report belongs to the existing health measurement workflow.';
   return undefined;
 }
@@ -42,7 +40,7 @@ class ProcessingRequestError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-async function request(userId: string, id: string, action: 'processing' | 'extract' | 'analyze', signal: AbortSignal) {
+async function request(userId: string, id: string, action: 'processing' | 'extract' | 'analyze', signal: AbortSignal, reprocess = false) {
   const session = async (refresh = false) => {
     const result = refresh ? await supabase.auth.refreshSession() : await supabase.auth.getSession();
     if (result.error || result.data.session?.user.id !== userId) throw new ProcessingRequestError(401, 'Sign in to the owning account and retry.');
@@ -53,7 +51,7 @@ async function request(userId: string, id: string, action: 'processing' | 'extra
   signal.addEventListener('abort', abort);
   if (signal.aborted) controller.abort();
   const timeout = setTimeout(abort, action === 'processing' ? 20_000 : 300_000);
-  const send = (token: string) => fetch(`${API_BASE_URL}/api/documents/${encodeURIComponent(id)}/${action}`, {
+  const send = (token: string) => fetch(`${API_BASE_URL}/api/documents/${encodeURIComponent(id)}/${action}${action === 'analyze' && reprocess ? '?reprocess=true' : ''}`, {
     method: action === 'processing' ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: controller.signal,
   });
@@ -62,7 +60,6 @@ async function request(userId: string, id: string, action: 'processing' | 'extra
     if (response.status === 401) response = await send(await session(true));
     if (!response.ok) {
       const message = response.status === 401 ? 'Your session expired. Sign in and retry.'
-        : response.status === 429 ? 'The AI service reached its rate limit. Wait before retrying.'
         : response.status === 404 ? 'Document or processing endpoint unavailable. Check the backend and retry.'
         : 'Processing could not finish. Check the backend and retry.';
       throw new ProcessingRequestError(response.status, message);
@@ -82,12 +79,13 @@ async function request(userId: string, id: string, action: 'processing' | 'extra
 export async function getProcessingState(userId: string, id: string, signal: AbortSignal): Promise<ProcessingState> {
   const body = await request(userId, id, 'processing', signal);
   if (!processingStages.includes(body.stage)) throw new Error('The backend returned an unknown processing stage.');
-  return { stage: body.stage, reason: body.reason };
+  return { stage: body.stage, reason: body.reason, ...(typeof body.document_type === 'string' && { documentType: body.document_type }) };
 }
 
 export async function processDocument(
   userId: string, id: string, signal: AbortSignal, update: (state: ProcessingState) => void,
   pause = () => new Promise<void>(resolve => setTimeout(resolve, 2000)),
+  reprocess = false,
 ) {
   let current: ProcessingState = { stage: 'uploaded' };
   let attemptedExtract = false, attemptedAnalysis = false;
@@ -104,10 +102,10 @@ export async function processDocument(
         await request(userId, id, 'extract', signal);
         continue;
       }
-      if ((current.stage === 'text_ready' || current.stage === 'analysis_failed') && !attemptedAnalysis) {
+      if ((current.stage === 'text_ready' || current.stage === 'analysis_failed' || (reprocess && current.stage === 'completed')) && !attemptedAnalysis) {
         attemptedAnalysis = true;
         report({stage: 'analyzing'});
-        await request(userId, id, 'analyze', signal);
+        await request(userId, id, 'analyze', signal, reprocess);
         continue;
       }
       return;
@@ -118,7 +116,7 @@ export async function processDocument(
     // A request may have committed before the connection failed. Reconcile
     // against the backend before showing a retry, without issuing another POST.
     try { report(await getProcessingState(userId, id, signal)); } catch { /* retain last known stage */ }
-    if (current.stage !== 'completed' && current.stage !== 'analysis_blocked') {
+    if (reprocess || (current.stage !== 'completed' && current.stage !== 'analysis_blocked')) {
       report({ ...current, error: error instanceof Error ? error.message : 'Processing failed. Retry.' });
     }
   }

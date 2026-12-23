@@ -56,7 +56,7 @@ export default function Viewer() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useSession();
   const userId = session?.user.id ?? '';
-  const { files, loading, error, refresh, busy, edit, remove, processing: processingStates, checkProcessing } = useVault();
+  const { files, loading, error, refresh, busy, edit, remove, processing: processingStates, checkProcessing, startProcessing } = useVault();
   const file = files.find(item => item.id === id);
   const processingState = processingStates[id];
   const [zoom, setZoom] = useState(false);
@@ -64,6 +64,7 @@ export default function Viewer() {
   const [panel, setPanel] = useState<'edit' | 'delete'>();
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
+  const [categoryEdited, setCategoryEdited] = useState(false);
   const [actionError, setActionError] = useState<string>();
   const [actionNotice, setActionNotice] = useState<string>();
   const [fileAction, setFileAction] = useState<'open' | 'share' | 'download'>();
@@ -104,7 +105,7 @@ export default function Viewer() {
   async function save() {
     if (!title.trim() || lock.current || busy) return;
     lock.current = true; setActionError(undefined);
-    try { await edit(current.id, title, category); setPanel(undefined); }
+    try { await edit(current.id, title, categoryEdited ? category : undefined); setPanel(undefined); }
     catch { setActionError('Couldn’t confirm changes were saved. Try again.'); }
     finally { lock.current = false; }
   }
@@ -120,7 +121,13 @@ export default function Viewer() {
     setActionError(undefined); setActionNotice(undefined);
     if (action === 'share' || action === 'download') void performFileAction(action);
     else if (action === 'review') router.push({ pathname: '/documents/review', params: { id: current.id } });
-    else if (action === 'edit') { setTitle(current.name); setCategory(current.category); setPanel('edit'); }
+    else if (action === 'reprocess') {
+      if (current.processing_status !== 'processing' && !processingState?.running) {
+        startProcessing(current.id, true);
+        setActionNotice('Reprocessing started.');
+      }
+    }
+    else if (action === 'edit') { setTitle(current.name); setCategory(current.category); setCategoryEdited(false); setPanel('edit'); }
     else if (current.processing_status !== 'processing' && !processingState?.running) setPanel('delete');
   }
   const disabled = busy || !!fileAction;
@@ -173,10 +180,10 @@ export default function Viewer() {
           </View>
         </ScrollView>
       </View>
-      {menuOpen && <ViewerMenu top={HEADER_HEIGHT} close={closeMenu} select={selectAction} canDelete={!processing && !disabled} />}
+      {menuOpen && <ViewerMenu top={HEADER_HEIGHT} close={closeMenu} select={selectAction} canDelete={!processing && !disabled} canReprocess={!processing && !disabled} />}
     </View>
     {panel && <Dialog title={panel === 'edit' ? 'Edit Document' : 'Delete Document?'} cancel="Cancel" close={() => { if (!busy && !lock.current) setPanel(undefined); }}>
-      {panel === 'edit' ? <><FormInput label="Document title" icon={icons.edit} value={title} onChangeText={setTitle} maxLength={200} editable={!busy} /><CategoryPicker value={category} change={setCategory} disabled={busy} /><Button label={busy ? 'Saving…' : 'Save Changes'} disabled={busy || !title.trim()} onPress={() => void save()} /></> : <>
+      {panel === 'edit' ? <><FormInput label="Document title" icon={icons.edit} value={title} onChangeText={setTitle} maxLength={200} editable={!busy} /><CategoryPicker value={categoryEdited ? category : current.category} change={value => { setCategory(value); setCategoryEdited(true); }} disabled={busy} /><Button label={busy ? 'Saving…' : 'Save Changes'} disabled={busy || !title.trim()} onPress={() => void save()} /></> : <>
         <ThemedText>Delete {current.name} and its stored file? Extracted fields, document chunks and health measurements linked to it will also be removed. Linked reminders and profile items are retained with the document link cleared.</ThemedText>
         <Button label={busy ? 'Deleting…' : 'Confirm Deletion'} disabled={busy} onPress={() => void confirmDelete()} />
       </>}

@@ -22,9 +22,9 @@ function setup(responses, options={}) {
 }
 const stage = stage => ({body:{stage}});
 const success = {body:{}};
-async function run(setupResult){
+async function run(setupResult,reprocess=false){
   const states=[];
-  await setupResult.service.processDocument('owner','doc',new AbortController().signal,s=>states.push(s),async()=>{});
+  await setupResult.service.processDocument('owner','doc',new AbortController().signal,s=>states.push(s),async()=>{},reprocess);
   return states;
 }
 test('runs both stages after upload, waits on duplicate and completes',async()=>{
@@ -33,15 +33,15 @@ test('runs both stages after upload, waits on duplicate and completes',async()=>
   assert.equal(states.at(-1).stage,'completed');
   assert.deepEqual(s.calls.map(c=>c[0]),['processing','extract','processing','processing','analyze','processing','processing']);
 });
-test('privacy-blocked analysis never calls Gemini endpoint',async()=>{
-  const s=setup([stage('uploaded'),success,stage('analysis_blocked')]);
+test('oversized analysis never calls the analysis endpoint',async()=>{
+  const s=setup([stage('uploaded'),success,{body:{stage:'analysis_blocked',reason:'input_limit'}}]);
   assert.equal((await run(s)).at(-1).stage,'analysis_blocked');
   assert.equal(s.calls.filter(c=>c[0]==='analyze').length,0);
 });
-test('retries analysis only and reconciles rate limits without retry loop',async()=>{
-  const s=setup([stage('analysis_failed'),{status:429,body:{}},stage('analysis_failed')]);
+test('retries analysis only and reconciles backend failures without retry loop',async()=>{
+  const s=setup([stage('analysis_failed'),{status:503,body:{}},stage('analysis_failed')]);
   const states=await run(s);
-  assert.match(states.at(-1).error,/rate limit/);
+  assert.match(states.at(-1).error,/Processing could not finish/);
   assert.deepEqual(s.calls.map(c=>c[0]),['processing','analyze','processing']);
 });
 test('retries failed extraction; no second POST when it fails',async()=>{
@@ -87,4 +87,21 @@ test('oversized analysis is blocked and shows a size-specific message', async()=
   const result=(await run(s)).at(-1);
   assert.match(s.service.processingMessage(result),/exceeds the analysis limit/);
   assert.deepEqual(s.calls.map(c=>c[0]),['processing']);
+});
+
+test('processing delivers the assigned category for immediate Vault count updates', async()=>{
+  const s=setup([stage('uploaded'),success,stage('text_ready'),success,{body:{stage:'completed',document_type:'Education'}}]);
+  const states=await run(s);
+  assert.equal(states.at(-1).stage,'completed');
+  assert.equal(states.at(-1).documentType,'Education');
+});
+test('explicit reprocessing refreshes an already completed document once', async()=>{
+  const s=setup([stage('completed'),success,stage('completed')]);
+  assert.equal((await run(s,true)).at(-1).stage,'completed');
+  assert.deepEqual(s.calls.map(c=>c[0]),['processing','analyze?reprocess=true','processing']);
+});
+test('explicit reprocessing reports failure even with an earlier completed analysis', async()=>{
+  const s=setup([stage('completed'),{status:503,body:{}},stage('completed')]);
+  assert.match((await run(s,true)).at(-1).error,/Processing could not finish/);
+  assert.deepEqual(s.calls.map(c=>c[0]),['processing','analyze?reprocess=true','processing']);
 });

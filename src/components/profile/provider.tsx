@@ -1,5 +1,5 @@
 import type { User } from '@supabase/supabase-js';
-import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { loadEducation, loadProfile, saveEducation, updateProfile, type Education, type EducationValues, type ProfilePatch, type ProfileValues } from './service';
 
 type Resource<T> = { data?: T; loading: boolean; error?: string };
@@ -9,6 +9,7 @@ type State = {
   email: string;
   saving: boolean;
   retry: () => void;
+  reload: () => void;
   save: (patch: ProfilePatch) => Promise<boolean>;
   saveEducation: (values: EducationValues, id?: string) => Promise<boolean>;
 };
@@ -62,9 +63,14 @@ export function ProfileProvider({ user, children }: PropsWithChildren<{ user: Us
     }
   }
 
+  const reload = useCallback(() => {
+    setProfileAttempt(value => value + 1);
+    setEducationAttempt(value => value + 1);
+  }, []);
+
   return (
     <Context.Provider value={{
-      profile, education, email: user.email ?? '', saving,
+      profile, education, email: user.email ?? '', saving, reload,
       retry: () => {
         if (busy.current) return;
         if (profile.error) {

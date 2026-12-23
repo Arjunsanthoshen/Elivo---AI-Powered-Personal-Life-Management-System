@@ -1,5 +1,6 @@
 import type { AndroidSymbol, SFSymbol } from 'expo-symbols';
 import { formatSize } from '@/components/documents/data';
+import { formatDisplayDate } from '@/lib/date';
 
 export type SymbolIcon = {
   ios: SFSymbol;
@@ -77,13 +78,7 @@ export type NumericMetricOption = {
 
 export function formatRecordDate(iso: string | null | undefined): string {
   if (!iso) return '—';
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
-  return parsed.toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return formatDisplayDate(iso, iso.slice(0, 10));
 }
 
 export function formatFileSize(bytes: number | null): string {
