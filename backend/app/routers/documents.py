@@ -1,16 +1,20 @@
 """Authenticated text extraction for existing private Vault documents."""
 import logging
+import hashlib
 from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+from storage3.exceptions import StorageApiError
 
+from app.core.config import get_settings
 from app.core.supabase import AuthenticatedUser, get_current_user, get_user_client, get_service_client
 from app.services.document_categories import PENDING_CATEGORY, assign_pending_category
 from app.services.document_extraction import (
     DocumentNotFound, owned_document, is_legacy_health_document, transition_status,
-    extract_owned_pages, load_extracted_pages, save_extracted_pages, load_extraction_artifact, save_analysis_failure,
+    extract_owned_pages, load_extracted_pages, load_analysis_source, save_extracted_pages, load_extraction_artifact, save_analysis_failure,
 )
 
 router = APIRouter(prefix="/api/documents", tags=["Document Extraction"])
@@ -27,6 +31,84 @@ def _owned(client, user_id: str, document_id: UUID) -> dict:
 def _result(document: dict, state: str, pages=None) -> dict:
     return {"document_id": str(document["id"]), "processing_status": state,
             "pages": None if pages is None else [asdict(page) for page in pages]}
+
+
+@router.get("/search")
+def search_vault_documents(
+    response: Response,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    q: str = "",
+    family_profile_id: UUID | None = None,
+    category: str | None = None,
+):
+    """Owner-scoped local intelligent search across titles, types, categories, and useful fields."""
+    from app.services.document_search import search_documents
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return search_documents(
+            get_user_client(user.access_token),
+            user.id,
+            q,
+            str(family_profile_id) if family_profile_id else None,
+            category,
+        )
+    except DocumentNotFound as exc:
+        raise HTTPException(404, "Family profile not found.") from exc
+
+
+class DuplicateLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int = Field(gt=0, strict=True)
+    family_profile_id: UUID | None = None
+
+
+@router.post("/duplicate")
+def find_duplicate(body: DuplicateLookup, response: Response,
+                   user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
+    """Find identical bytes in the selected subject's Vault, including legacy rows."""
+    response.headers["Cache-Control"] = "no-store"
+    sha256, size = body.sha256, body.size
+    if size > get_settings().max_upload_bytes:
+        raise HTTPException(422, "Invalid document fingerprint.")
+    client = get_user_client(user.access_token)
+    family = str(body.family_profile_id) if body.family_profile_id else None
+    if family and not (client.table("family_profiles").select("id").eq("id", family)
+                       .eq("owner_user_id", user.id).limit(1).execute().data):
+        raise HTTPException(404, "Family profile unavailable.")
+    def scoped():
+        query = client.table("documents").select("id,content_sha256,file_size_bytes").eq("owner_user_id", user.id)
+        return query.eq("family_profile_id", family) if family else query.is_("family_profile_id", "null")
+    known = scoped().eq("content_sha256", sha256).limit(1).execute().data or []
+    if known:
+        if known[0]["file_size_bytes"] not in (None, size):
+            raise HTTPException(409, "Document fingerprint metadata changed.")
+        return {"document_id": known[0]["id"]}
+    # Existing uploads predate hashes. Download only possible same-size
+    # candidates, using the authenticated client's storage permissions.
+    offset = 0
+    while True:
+        rows = (scoped().is_("content_sha256", "null").or_(f"file_size_bytes.eq.{size},file_size_bytes.is.null")
+                .order("id").range(offset, offset + 99).execute().data or [])
+        for row in rows:
+            try:
+                document = owned_document(client, user.id, row["id"])
+            except DocumentNotFound:
+                continue
+            try:
+                data = client.storage.from_(get_settings().supabase_health_bucket).download(document["storage_path"])
+            except StorageApiError as exc:
+                if str(exc.status) == "404" or exc.code in {"NoSuchKey", "ObjectNotFound"}:
+                    continue
+                raise
+            if len(data) == size and hashlib.sha256(data).hexdigest() == sha256:
+                # Legacy rows may already contain identical files. Return the
+                # existing match without modifying or merging those documents.
+                return {"document_id": row["id"]}
+        if len(rows) < 100:
+            return {"document_id": None}
+        offset += len(rows)
 
 
 @router.post("/{document_id}/extract")
@@ -118,10 +200,10 @@ def analyze_document(
 
     # Current fields plus a pending category need only the category write.
     # Outdated fields must pass through the current classifier using cached text.
-    pages = load_extracted_pages(service, document) if needs_analysis and not reprocess else None
+    pages, filename = load_analysis_source(service, document) if needs_analysis else (None, None)
     if needs_analysis and pages is None and not reprocess:
         raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
-    if pages is not None and not analysis_input_fits(pages):
+    if pages is not None and not reprocess and not analysis_input_fits(pages):
         raise HTTPException(413, "Extracted text exceeds the analysis limit. Split the document into smaller files.")
 
     if not transition_status(service, document, "completed", "processing"):
@@ -137,15 +219,16 @@ def analyze_document(
                 # An explicit reprocess refreshes the OCR/text artifact from
                 # the original owner-scoped file before reconciling fields.
                 pages = extract_owned_pages(client, document)
-                save_extracted_pages(service, document, pages)
+                save_extracted_pages(service, document, pages, original_filename=filename)
             elif pages is None:
-                pages = load_extracted_pages(service, document)
+                pages, filename = load_analysis_source(service, document)
                 if pages is None:
                     raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
             if not analysis_input_fits(pages):
                 raise HTTPException(413, "Extracted text exceeds the analysis limit. Split the document into smaller files.")
-            analysis = analyze_pages(pages)
-            fields = save_fields(service, document, field_rows(document, pages, analysis))
+            analysis = analyze_pages(pages, filename=filename)
+            fields = save_fields(service, document, field_rows(document, pages, analysis),
+                                 tuple(conflict.field_name for conflict in analysis.conflicts))
         assign_pending_category(service, document, fields)
         return completed(fields)
     except HTTPException:
@@ -177,6 +260,7 @@ def document_processing(
     document_id: UUID,
     response: Response,
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    time_zone: Annotated[str | None, Header(alias="X-Elivo-Time-Zone")] = None,
 ):
     """Expose actual stage without returning extracted text to the status UI."""
     from app.services.document_intelligence import (
@@ -198,12 +282,27 @@ def document_processing(
     if state == "completed":
         # Completed means the current rules finished reconciling all fields,
         # not merely that a classification row exists from an older release.
-        rows = (client.table("document_fields").select("field_name,field_value")
+        from app.services.rule_intelligence.deadlines import EXPIRY_FIELDS
+        from app.services.document_deadlines import expiry_date, current_time
+        rows = (client.table("document_fields").select("field_name,field_value,normalized_value,review_status")
                 .eq("owner_user_id", user.id).eq("document_id", str(document_id))
-                .in_("field_name", [CLASSIFICATION_FIELD, VERSION_FIELD]).limit(10).execute().data or [])
+                .in_("field_name", [CLASSIFICATION_FIELD, VERSION_FIELD, *sorted(EXPIRY_FIELDS)]).limit(20).execute().data or [])
         if analysis_current(rows):
+            from app.services.profile_reconciliation import review_document
+
             stage = "text_ready" if document.get("document_type") == PENDING_CATEGORY else "completed"
-            return {**result, "stage": stage}
+            needs_review = True
+            result["expiry_date"] = expiry_date(rows)
+            if stage == "completed":
+                try:
+                    review = review_document(client, user.id, str(document_id), user.email, current_time(time_zone))
+                    needs_review = review["needs_review"]
+                    result["expiry_date"] = review.get("expiry_date")
+                except Exception:
+                    # A reconciliation failure must never be interpreted as no review.
+                    logger.warning("Document reconciliation unavailable for processing status")
+
+            return {**result, "stage": stage, "needs_review": needs_review}
     artifact = load_extraction_artifact(get_service_client(), document)
     if state == "processing":
         return {**result, "stage": "analyzing" if artifact else "extracting"}
@@ -235,13 +334,13 @@ def analyze_document_rules(
         return {"document_id": str(document_id), "analysis_status": "processing"}
     if document["processing_status"] != "completed":
         raise HTTPException(409, "Complete document text extraction first.")
-    pages = load_extracted_pages(get_service_client(), document)
+    pages, filename = load_analysis_source(get_service_client(), document)
     if pages is None:
         raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
     if sum(len(page.text) for page in pages) > MAX_TEXT_CHARS:
         raise HTTPException(413, "Extracted text exceeds the local analysis limit.")
     try:
-        analysis = analyze_pages(pages)
+        analysis = analyze_pages(pages, filename=filename)
     except Exception:
         logger.error("Local analysis failed for document_id=%s", document_id)
         raise HTTPException(422, "Local document analysis failed.") from None

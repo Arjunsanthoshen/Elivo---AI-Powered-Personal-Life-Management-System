@@ -105,3 +105,10 @@ test('explicit reprocessing reports failure even with an earlier completed analy
   assert.match((await run(s,true)).at(-1).error,/Processing could not finish/);
   assert.deepEqual(s.calls.map(c=>c[0]),['processing','analyze?reprocess=true','processing']);
 });
+
+test('processing status exposes source expiry for the Vault card',async()=>{
+ const s=setup([{body:{stage:'completed',needs_review:false,expiry_date:'2000-02-01'}}]);
+ const state=await s.service.getProcessingState('owner','doc',new AbortController().signal);
+ assert.equal(state.expiryDate,'2000-02-01');
+ assert.equal(state.needsReview,false);
+});

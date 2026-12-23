@@ -60,6 +60,7 @@ export default function Viewer() {
   const file = files.find(item => item.id === id);
   const processingState = processingStates[id];
   const [zoom, setZoom] = useState(false);
+  const [previewFocused, setPreviewFocused] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<'edit' | 'delete'>();
   const [title, setTitle] = useState('');
@@ -76,6 +77,12 @@ export default function Viewer() {
   const pdf = format.kind === 'pdf';
   const closeMenu = useCallback(() => setMenuOpen(false), [setMenuOpen]);
   useFocusEffect(useCallback(() => { void refresh(); if (id) checkProcessing(id); }, [refresh, checkProcessing, id]));
+  // Stack screens can remain mounted while another document or review is open.
+  // Dispose native downloads/WebViews on blur, and get a fresh URL on return.
+  useFocusEffect(useCallback(() => {
+    setPreviewFocused(true);
+    return () => setPreviewFocused(false);
+  }, [setPreviewFocused]));
 
   if (!file) return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <ViewerHeader title="Document" />
@@ -148,8 +155,8 @@ export default function Viewer() {
           </View>}
           {image || pdf ? (
             <View style={[styles.preview, { backgroundColor: theme.backgroundElement, borderColor: theme.divider }]}>
-              {pdf ? <DocumentPdfPreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} file={current} zoom={zoom} />
-                : <DocumentImagePreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} file={current} zoom={zoom} />}
+              {previewFocused && (pdf ? <DocumentPdfPreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} file={current} zoom={zoom} />
+                : <DocumentImagePreview key={`${userId}/${current.id}/${current.storage_path}`} userId={userId} file={current} zoom={zoom} />)}
               <View style={[styles.viewerControls, { backgroundColor: theme.card, borderColor: theme.divider }]}>
                 <Pressable accessibilityRole="button" accessibilityLabel="Open document" disabled={disabled} onPress={() => void performFileAction('open')} style={[styles.openControl, disabled && { opacity: 0.5 }]}>
                   <Glyph ios="arrow.up.right.square" icon="open_in_new" size={20} color={theme.accent} />

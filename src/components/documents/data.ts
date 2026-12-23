@@ -1,4 +1,4 @@
-import { formatDisplayDate, normalizeDate, parseDisplayDate, parseIsoDate } from '@/lib/date';
+import { formatDisplayDate, normalizeDate, parseDisplayDate, parseIsoDate, todayIsoLocal } from '@/lib/date';
 
 export const PENDING_CATEGORY = 'auto_pending';
 export const UNCATEGORISED = 'Uncategorised';
@@ -49,9 +49,9 @@ function readableIdentifier(identifier: string) {
 
 const documentTypeIds = [
   'identity_document', 'education_certificate', 'mark_sheet', 'invoice', 'receipt', 'bank_statement',
-  'medical_report', 'insurance_policy', 'utility_bill', 'tax_document', 'contract', 'personal_document', 'other',
+  'travel_ticket', 'bus_ticket', 'train_ticket', 'flight_ticket', 'medical_report', 'insurance_policy', 'utility_bill', 'tax_document', 'contract', 'personal_document', 'other',
   'driving_licence', 'aadhaar', 'pan_card', 'passport', 'voter_id', 'residence_permit',
-  'degree_certificate', 'diploma_certificate', 'provisional_certificate', 'transfer_certificate', 'bonafide_certificate',
+  'admit_card', 'degree_certificate', 'diploma_certificate', 'provisional_certificate', 'transfer_certificate', 'bonafide_certificate',
   'board_mark_sheet', 'academic_transcript', 'semester_grade_card', 'school_report_card',
   'tax_invoice', 'proforma_invoice', 'commercial_invoice', 'payment_receipt', 'sales_receipt', 'fee_receipt', 'rent_receipt',
   'bank_passbook', 'bank_balance_certificate', 'bank_account_details',
@@ -72,8 +72,13 @@ export const DOCUMENT_ANALYSIS_VERSION_FIELD = 'document_analysis_version';
 export const DOCUMENT_REVIEW_RECEIPT_FIELD = 'document_review_receipt';
 const isClassification = (fieldName: string) => ['document_classification', 'document_parent_classification', 'document_subtype'].includes(fieldName);
 
+export function expiredStatusLabel(expiryDate?: string, today = todayIsoLocal()): string | undefined {
+  if (!expiryDate || !parseIsoDate(expiryDate) || expiryDate >= today) return undefined;
+  return `Expired on ${formatDisplayDate(expiryDate)}`;
+}
+
 export function isDateDocumentField(fieldName: string, value?: string | null) {
-  return fieldName === 'date_of_birth' || /(?:^|_)date$/.test(fieldName) || Boolean(value && parseIsoDate(value));
+  return fieldName === 'date_of_birth' || fieldName === 'deadline' || /(?:^|_)(date|until)$/.test(fieldName) || Boolean(value && parseIsoDate(value));
 }
 
 export function formatDocumentFieldLabel(fieldName: string) {
@@ -171,23 +176,25 @@ const TITLE_CONTEXT_PRIORITIES: Record<string, readonly string[]> = {
   insurance_policy: ['insurer', 'provider', 'full_name', 'policy_number'],
   medical_report: ['hospital_name', 'laboratory_name', 'clinic_name', 'full_name'],
   contract: ['employer', 'company_name', 'landlord_name', 'tenant_name', 'full_name'],
+  travel_ticket: ['destination', 'boarding_point'],
   identity_document: ['full_name'],
   personal_document: ['full_name'],
 };
 
 const TITLE_DATE_PRIORITIES = [
   'invoice_date', 'receipt_date', 'billing_date', 'statement_date', 'report_date',
-  'issue_date', 'graduation_date', 'effective_date', 'expiry_date',
+  'issue_date', 'graduation_date', 'effective_date', 'expiry_date', 'journey_date',
 ] as const;
 
 const DATED_TITLE_TYPES = new Set([
-  'invoice', 'receipt', 'utility_bill', 'bank_statement', 'tax_document', 'medical_report',
+  'invoice', 'receipt', 'utility_bill', 'bank_statement', 'tax_document', 'medical_report', 'travel_ticket',
 ]);
 
 const SUBTYPE_PARENT_MAP: Record<string, string> = {
+  bus_ticket: 'travel_ticket', train_ticket: 'travel_ticket', flight_ticket: 'travel_ticket',
   driving_licence: 'identity_document', aadhaar: 'identity_document', pan_card: 'identity_document',
   passport: 'identity_document', voter_id: 'identity_document', residence_permit: 'identity_document',
-  degree_certificate: 'education_certificate', diploma_certificate: 'education_certificate',
+  admit_card: 'education_certificate', degree_certificate: 'education_certificate', diploma_certificate: 'education_certificate',
   provisional_certificate: 'education_certificate', transfer_certificate: 'education_certificate',
   bonafide_certificate: 'education_certificate',
   board_mark_sheet: 'mark_sheet', academic_transcript: 'mark_sheet',
@@ -204,7 +211,22 @@ const SUBTYPE_PARENT_MAP: Record<string, string> = {
   birth_certificate: 'personal_document', application_form: 'personal_document', resume: 'personal_document', appointment_letter: 'personal_document',
 };
 
-export function suggestDocumentTitle(fields: DocumentField[]): string | null {
+function reliableTravelLocation(value?: string): string | undefined {
+  const text = value?.trim().replace(/\s+/g, ' ');
+  if (!text || text.length > 120 || text.split(' ').length > 12 || !/\p{L}/u.test(text)) return undefined;
+  if (/\b(?:free travel|allowed only|travel is|travel are|permitted|not valid|valid only|valid for|please|must|should|shall|cannot|will be|subject to|terms and conditions|learn more|know more|visit our|no refund|cancellation|eligible|ticket is|tickets are|proof of|passengers? (?:are|must|should))\b|https?:\/\/|www\.|[!?;]/i.test(text)) return undefined;
+  return text;
+}
+
+function filenameTypeHint(filename?: string): string | undefined {
+  if (!filename || !FILENAME_EXT_PATTERN.test(filename)) return undefined;
+  const stem = filename.replace(FILENAME_EXT_PATTERN, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Za-z])(\d)/g, '$1 $2').replace(/[_\-.]+/g, ' ');
+  if (/\b(?:admit\s*card|hall\s*ticket)\b/i.test(stem)) return 'admit_card';
+  return [...documentTypeIds].sort((a, b) => b.length - a.length)
+    .find(type => new RegExp(`\\b${type.replace(/_/g, '\\s*')}\\b`, 'i').test(stem));
+}
+
+export function suggestDocumentTitle(fields: DocumentField[], filename?: string): string | null {
   const usable = fields.filter(
     field => ![DOCUMENT_ANALYSIS_VERSION_FIELD, DOCUMENT_REVIEW_RECEIPT_FIELD].includes(field.field_name) && field.review_status !== 'dismissed',
   );
@@ -216,13 +238,35 @@ export function suggestDocumentTitle(fields: DocumentField[]): string | null {
     return val || undefined;
   };
 
-  const rawType = valueOf('document_subtype') ?? valueOf('document_classification');
-  const rawParent = valueOf('document_parent_classification')
-    ?? (rawType ? SUBTYPE_PARENT_MAP[rawType.toLowerCase()] : undefined)
+  const classified = valueOf('document_subtype') ?? valueOf('document_classification');
+  const hasContent = usable.some(field => !isClassification(field.field_name) && !!valueOf(field.field_name));
+  // A recognised filename can clarify a generic title suggestion, but cannot
+  // replace a specific classification from the actual document.
+  const rawType = (!classified || ['other', 'personal_document'].includes(classified)) && hasContent
+    ? filenameTypeHint(filename) ?? classified : classified;
+  const rawParent = (rawType ? SUBTYPE_PARENT_MAP[rawType.toLowerCase()] : undefined)
+    ?? valueOf('document_parent_classification')
     ?? rawType;
   const typeLabel = rawType && rawType.toLowerCase() !== 'other'
     ? formatDocumentFieldValue('document_classification', rawType)
     : undefined;
+
+  if (rawParent === 'travel_ticket' || rawType === 'travel_ticket') {
+    const type = typeLabel ?? 'Travel Ticket';
+    const boarding = reliableTravelLocation(valueOf('boarding_point')) ?? reliableTravelLocation(valueOf('journey_origin'));
+    const destination = reliableTravelLocation(valueOf('destination')) ?? reliableTravelLocation(valueOf('dropping_point'));
+    const key = (location: string) => location.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const context = boarding && destination
+      ? (key(boarding) === key(destination) ? destination : `${boarding} to ${destination}`)
+      : destination ? `to ${destination}` : boarding ? `from ${boarding}` : undefined;
+    const title = context ? `${type} — ${context}` : type;
+    return title.length > 120 ? title.slice(0, 119).trimEnd() + '…' : title;
+  }
+  if (rawType === 'admit_card') {
+    const context = valueOf('exam_name') ?? valueOf('institution');
+    const title = context ? `Admit Card — ${context}` : 'Admit Card';
+    return title.length > 120 ? title.slice(0, 119).trimEnd() + '…' : title;
+  }
 
   const priorityKeys = [
     ...(rawParent ? (TITLE_CONTEXT_PRIORITIES[rawParent.toLowerCase()] ?? []) : []),

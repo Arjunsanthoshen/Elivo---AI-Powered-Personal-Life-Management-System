@@ -24,6 +24,7 @@ CATEGORY_BY_TYPE = {
     "medical_report": "Health",
     "insurance_policy": "Insurance",
     "contract": "Other",
+    "travel_ticket": "Other",
 }
 
 

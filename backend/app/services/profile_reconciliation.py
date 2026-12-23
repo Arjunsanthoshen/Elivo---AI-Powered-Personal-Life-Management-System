@@ -7,7 +7,7 @@ import re
 from uuid import UUID, uuid5
 
 from app.services.document_extraction import DocumentNotFound, owned_document
-from app.services.document_intelligence import list_fields, guarded_change, public_fields, INTERNAL_FIELDS
+from app.services.document_intelligence import list_fields, guarded_change, public_fields, INTERNAL_FIELDS, is_travel_document
 from app.services.rule_intelligence.normalization import clean, normalize
 
 PERSON_COLUMNS = {
@@ -37,11 +37,12 @@ RECORDS = {
     "vehicle_registration_number": ("identifier", None),
 }
 DOCUMENT_ACTION_FIELDS = {
-    "document_number", "issue_date", "expiry_date", "due_date", "non_transport_valid_until", "transport_valid_until",
+    "journey_date", "departure_time", "boarding_time", "boarding_point", "journey_origin", "destination", "dropping_point", "booking_reference", "pnr_number", "ticket_number",
+    "document_number", "issue_date", "expiry_date", "due_date", "non_transport_valid_until", "transport_valid_until", "deadline", "renewal_date",
     "invoice_number", "receipt_number", "fee_receipt_number", "rent_receipt_number", "report_number", "lab_report_number",
     "statement_number", "total_amount", "amount_paid", "closing_balance", "premium", "coverage_amount", "billing_date",
     "invoice_date", "receipt_date", "statement_date", "report_date", "admission_date", "discharge_date", "agreement_number",
-    "appointment_date", "electricity_bill_number", "water_bill_number", "gas_bill_number", "telephone_bill_number",
+    "appointment_date", "event_date", "joining_date", "effective_date", "end_date", "exam_date", "electricity_bill_number", "water_bill_number", "gas_bill_number", "telephone_bill_number",
     "utility_bill_number", "tax_certificate_number", "form_16_certificate_number", "acknowledgement_number",
 }
 PROFILE_FIELDS = set(SINGLETONS) | set(RECORDS)
@@ -84,7 +85,11 @@ def canonical(field: str, value: str | None) -> str | None:
     # Unicode case/spacing and superficial punctuation in names/addresses.
     if kind == "address":
         return clean(re.sub(r"[,;.]", " ", result)).casefold()
-    if kind in {"name", "text"}:
+    if kind == "name":
+        cleaned = clean(result).casefold()
+        cleaned = re.sub(r"^(?:mr|mrs|ms|miss|mx|dr|prof|shri|smt|kum|kumari|master|er|adv)\.?\s+(?=\S)", "", cleaned)
+        return clean(re.sub(r"[,.;]+", " ", cleaned))
+    if kind == "text":
         return re.sub(r"\s*([,.;])\s*", r"\1", clean(result)).casefold().rstrip(".,;")
     return result.casefold() if kind != "email" else result
 
@@ -98,7 +103,11 @@ def accepted_value(field: str, value: str) -> str | None:
 
 def source_value(row: dict) -> str | None:
     # Local extraction deliberately leaves ambiguous normalized values null.
-    if row.get("normalized_value") is None and row.get("confidence_score") is not None:
+    # Person names have no numeric date/amount ambiguity, so fall back to raw
+    # text when a valid name row was stored without normalized_value.
+    if row.get("normalized_value") is None and row.get("confidence_score") is not None and row.get("review_status") != "verified":
+        if row.get("field_name") in {"full_name", "first_name", "last_name"} and row.get("field_value"):
+            return row.get("field_value")
         return None
     return row.get("normalized_value") or row.get("field_value")
 
@@ -130,9 +139,20 @@ class Trusted:
 
     def current(self, field: str) -> tuple[str | None, dict | None]:
         if field in self.columns:
-            return (self.profile or {}).get(field), None
-        current = next((item for item in self.items if item["category"] == category(CURRENT_CATEGORY, self.family_id)
-                        and item["label"] == field and item["id"] == self.item_id(CURRENT_CATEGORY, field)), None)
+            column_value = (self.profile or {}).get(field)
+            if column_value and str(column_value).strip():
+                return column_value, None
+        candidates = [item for item in self.items if item["category"] == category(CURRENT_CATEGORY, self.family_id)
+                      and item["label"] == field]
+        current = next((item for item in candidates if item["id"] == self.item_id(CURRENT_CATEGORY, field)), None)
+        # Earlier accepted rows may have been assigned a random ID. They remain
+        # trusted when all legacy current records agree after normalization.
+        if current is None and candidates:
+            values = {canonical(field, item["value"]) for item in candidates}
+            if len(values) == 1 and None not in values:
+                # With several agreeing legacy rows, treat the fact as current
+                # but create a deterministic singleton if it is later replaced.
+                return candidates[0]["value"], candidates[0] if len(candidates) == 1 else None
         if current:
             return current["value"], current
         return (self.account_email if field == "email" and not self.family_id else None), None
@@ -162,9 +182,9 @@ def record_context(field: str, fields: list[dict]) -> str | None:
     key = RECORDS[field][1]
     if not key:
         return None
-    values = {value for row in fields if row["field_name"] == key and row["review_status"] != "dismissed"
-              and (value := source_value(row))}
-    return next(iter(values)) if len(values) == 1 else None
+    values = {canonical("context", value): value for row in fields if row["field_name"] == key and row["review_status"] != "dismissed"
+              and (value := source_value(row)) and canonical("context", value)}
+    return next(iter(values.values())) if len(values) == 1 else None
 
 
 def same_context(left: str | None, right: str | None) -> bool:
@@ -188,7 +208,7 @@ def profile_target(row: dict, fields: list[dict]) -> str:
 
 
 def compare(trusted: Trusted, document: dict, row: dict, fields: list[dict]) -> dict | None:
-    if row["field_name"] in INTERNAL_FIELDS:
+    if row["field_name"] in INTERNAL_FIELDS or is_travel_document(fields):
         return None
     field = profile_target(row, fields)
     if field not in PROFILE_FIELDS:
@@ -198,6 +218,10 @@ def compare(trusted: Trusted, document: dict, row: dict, fields: list[dict]) -> 
     current, context = None, None
     if field in SINGLETONS:
         current, _ = trusted.current(field)
+        if field in {"current_address", "permanent_address"} and not current and key is not None:
+            primary, _ = trusted.current("address_line")
+            if key == canonical("address_line", primary):
+                field, current = "address_line", primary
         prior = [item["value"] for item in trusted.items if item["label"] == field
                  and item["category"] == category(HISTORY_CATEGORY, trusted.family_id)]
         state = ("needs_review" if key is None else "matching" if key == canonical(field, current) else
@@ -229,11 +253,31 @@ def document_review(client, owner: str, document_id: str, account_email: str | N
     return document, trusted, fields
 
 
-def review_document(client, owner: str, document_id: str, account_email: str | None = None) -> dict:
+def review_document(client, owner: str, document_id: str, account_email: str | None = None, now=None) -> dict:
     document, trusted, fields = document_review(client, owner, document_id, account_email)
     from app.services.document_review_batch import review_token, routine_ids
+    from app.services.document_deadlines import proposals as deadline_proposals, expiry_date, current_time, date_value
+    from app.services.rule_intelligence.deadlines import DEADLINE_LABELS
+    from app.services.document_intelligence import analysis_current, extraction_ambiguities
+    now = now or current_time()
+    reminders = deadline_proposals(document, fields, now)
+    reminder_field_ids = {proposal["field_id"] for proposal in reminders}
+    suggestions = [proposal for row in public_fields(fields) if (proposal := compare(trusted, document, row, fields))]
+    by_id = {proposal["id"]: proposal["state"] for proposal in suggestions}
+    routine = set(routine_ids(fields))
+    ambiguities = extraction_ambiguities(fields)
+    historical_dates = {"issue_date", "billing_date", "invoice_date", "receipt_date", "statement_date",
+                        "report_date", "admission_date", "discharge_date"}
+    needs_review = bool(reminders or ambiguities) or any(
+        row["id"] in routine and row["review_status"] != "dismissed" and
+        (by_id.get(row["id"]) in {"new", "conflict", "needs_review"} or
+         (row["id"] not in by_id and row["review_status"] != "verified" and
+          (row["field_name"] not in historical_dates or not row.get("normalized_value")) and
+          (row["field_name"] not in DEADLINE_LABELS or row["id"] in reminder_field_ids or date_value(row) is None)))
+        for row in public_fields(fields))
     return {"snapshot": review_token(document, trusted, fields), "fields": public_fields(fields),
-            "suggestions": [proposal for row in public_fields(fields) if (proposal := compare(trusted, document, row, fields))],
+            "suggestions": suggestions, "reminder_proposals": reminders, "extraction_ambiguities": ambiguities,
+            "needs_review": needs_review or not analysis_current(fields), "expiry_date": expiry_date(fields),
             "family_profile_id": trusted.family_id, "subject_name": (trusted.profile or {}).get("full_name"),
             "routine_fields": routine_ids(fields)}
 
@@ -248,7 +292,7 @@ def all_suggestions(client, owner: str, family_id: str | None = None, account_em
     for offset in range(0, len(documents), 50):
         group = {doc["id"]: doc for doc in documents[offset:offset + 50]}
         fields = rows(client.table("document_fields").select("*").eq("owner_user_id", owner)
-                      .in_("document_id", list(group)).in_("field_name", sorted(PROFILE_FIELDS | {context for _, context in RECORDS.values() if context})))
+                      .in_("document_id", list(group)).in_("field_name", sorted(PROFILE_FIELDS | {"document_classification", "document_parent_classification", "document_subtype"} | {context for _, context in RECORDS.values() if context})))
         by_doc = {doc_id: [] for doc_id in group}
         for field in fields:
             if field["document_id"] in by_doc:
@@ -318,7 +362,7 @@ def save_singleton(client, trusted: Trusted, field: str, value: str, document_id
             query = client.table("profiles").update({field: value}).eq("user_id", trusted.owner)
         else:
             query = client.table("profiles").update({field: value}).eq("user_id", trusted.owner)
-        if not match_value(query, field, old).execute().data:
+        if not match_value(query, field, (trusted.profile or {}).get(field)).execute().data:
             raise ReconciliationChanged()
     elif record:
         update = (client.table("profile_items").update({"value": value, "source_document_id": document_id})
@@ -362,3 +406,101 @@ def resolve(client, owner: str, document_id: str, field_id: str, token: str, dec
     # review wins afterward, the accepted value remains independent and durable.
     guarded_change(client, document, row, {"normalized_value": normalized, "review_status": "verified"})
     return {"state": "matching"}
+
+
+def save_manual_singleton(client, owner: str, field: str, raw_value: str,
+                          family_id: str | None = None, account_email: str | None = None) -> dict:
+    """Create, update, or clear a predefined non-column singleton in profile_items.
+
+    Manual edits immediately become the trusted value for reconciliation and
+    archive the previous value in HISTORY_CATEGORY so it is not treated as current.
+    """
+    trusted = load_trusted(client, owner, family_id, account_email)
+    if field not in SINGLETONS or field in trusted.columns:
+        raise InvalidValue("Field is not an editable profile item.")
+    old, record = trusted.current(field)
+    cleaned = raw_value.strip()
+    if not cleaned:
+        if record:
+            insert_item(client, trusted, HISTORY_CATEGORY, field, record["value"], record.get("source_document_id"))
+            (client.table("profile_items").delete()
+             .eq("owner_user_id", owner).eq("id", record["id"])
+             .eq("category", record["category"]).eq("label", field).execute())
+        return {"field_name": field, "value": None}
+    normalized = accepted_value(field, cleaned)
+    if normalized is None:
+        raise InvalidValue("Enter a valid value for this field.")
+    if record and canonical(field, old) == canonical(field, normalized):
+        return {"id": record["id"], "field_name": field, "value": record["value"], "context": record.get("organization"), "historical": False}
+    if old and old.strip() and record:
+        insert_item(client, trusted, HISTORY_CATEGORY, field, old, record.get("source_document_id"))
+    if record:
+        update = (client.table("profile_items").update({"value": normalized})
+                  .eq("owner_user_id", owner).eq("id", record["id"])
+                  .eq("category", record["category"]).eq("label", field)
+                  .eq("is_verified", True).eq("value", old))
+        if not update.execute().data:
+            raise ReconciliationChanged()
+        return {"id": record["id"], "field_name": field, "value": normalized, "context": record.get("organization"), "historical": False}
+    saved = insert_item(client, trusted, CURRENT_CATEGORY, field, normalized, None, singleton=True)
+    return {"id": saved["id"], "field_name": field, "value": saved["value"], "context": saved.get("organization"), "historical": False}
+
+
+def update_trusted_item(client, owner: str, item_id: str, raw_value: str,
+                        context: str | None = None, family_id: str | None = None,
+                        account_email: str | None = None) -> dict:
+    """Update a current trusted item in place, normalizing and preventing duplicates."""
+    trusted = load_trusted(client, owner, family_id, account_email)
+    current_cat = category(CURRENT_CATEGORY, family_id)
+    record = next((item for item in trusted.items if item["id"] == item_id and item["category"] == current_cat), None)
+    if not record:
+        raise DocumentNotFound()
+    field = record["label"]
+    if field not in PROFILE_FIELDS:
+        raise InvalidValue("Item cannot be edited.")
+    normalized = accepted_value(field, raw_value)
+    if normalized is None:
+        raise InvalidValue("Enter a valid value for this field.")
+    next_context = record.get("organization") if context is None else (context.strip() or None)
+    if canonical(field, record["value"]) == canonical(field, normalized) and same_context(record.get("organization"), next_context):
+        return {"id": record["id"], "field_name": field, "value": record["value"], "context": record.get("organization"), "historical": False}
+    # Prevent duplicate records with identical normalized value and issuer context.
+    duplicate = next(
+        (item for item in trusted.items
+         if item["id"] != item_id and item["category"] == current_cat and item["label"] == field
+         and canonical(field, item["value"]) == canonical(field, normalized)
+         and same_context(item.get("organization"), next_context)),
+        None,
+    )
+    if duplicate:
+        (client.table("profile_items").delete()
+         .eq("owner_user_id", owner).eq("id", record["id"])
+         .eq("category", current_cat).eq("label", field).execute())
+        return {"id": duplicate["id"], "field_name": field, "value": duplicate["value"], "context": duplicate.get("organization"), "historical": False}
+    if field in SINGLETONS and record["value"] and record["value"].strip():
+        insert_item(client, trusted, HISTORY_CATEGORY, field, record["value"], record.get("source_document_id"))
+    update = (client.table("profile_items")
+              .update({"value": normalized, "organization": next_context})
+              .eq("owner_user_id", owner).eq("id", record["id"])
+              .eq("category", current_cat).eq("label", field)
+              .eq("is_verified", True).eq("value", record["value"]))
+    if not update.execute().data:
+        raise ReconciliationChanged()
+    return {"id": record["id"], "field_name": field, "value": normalized, "context": next_context, "historical": False}
+
+
+def delete_trusted_item(client, owner: str, item_id: str,
+                        family_id: str | None = None, account_email: str | None = None) -> dict:
+    """Remove a current trusted item, archiving singletons in history."""
+    trusted = load_trusted(client, owner, family_id, account_email)
+    current_cat = category(CURRENT_CATEGORY, family_id)
+    record = next((item for item in trusted.items if item["id"] == item_id and item["category"] == current_cat), None)
+    if not record:
+        raise DocumentNotFound()
+    field = record["label"]
+    if field in SINGLETONS and record["value"] and record["value"].strip():
+        insert_item(client, trusted, HISTORY_CATEGORY, field, record["value"], record.get("source_document_id"))
+    (client.table("profile_items").delete()
+     .eq("owner_user_id", owner).eq("id", record["id"])
+     .eq("category", current_cat).eq("label", field).execute())
+    return {"deleted": True, "id": item_id}

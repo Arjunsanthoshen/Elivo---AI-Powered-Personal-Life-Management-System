@@ -32,18 +32,52 @@ async function selected(asset: { uri: string; name?: string; mimeType?: string |
   return { name, uri: asset.uri, size, mimeType: mime, webFile: asset.file };
 }
 export async function pickFile(source: Source): Promise<PickedFile | undefined> {
+  const result = await pickFiles(source, false);
+  if (result.files.length) return result.files[0];
+  if (result.errors.length) throw new Error(result.errors[0]);
+  return undefined;
+}
+
+export async function pickFiles(source: Source, multiple = true): Promise<{ files: PickedFile[]; errors: string[] }> {
+  const files: PickedFile[] = [];
+  const errors: string[] = [];
   if (source === 'choose') {
-    const result = await DocumentPicker.getDocumentAsync({ type: [...acceptedMimeTypes, 'application/x-pdf', 'application/acrobat', 'text/pdf', 'application/octet-stream', 'binary/octet-stream'], copyToCacheDirectory: Platform.OS !== 'android', multiple: false, base64: false });
-    if (!result.canceled) return Platform.OS === 'android' ? importAndroidDocument(result.assets[0]) : selected(result.assets[0]);
-    return;
+    const result = await DocumentPicker.getDocumentAsync({
+      type: [...acceptedMimeTypes, 'application/x-pdf', 'application/acrobat', 'text/pdf', 'application/octet-stream', 'binary/octet-stream'],
+      copyToCacheDirectory: Platform.OS !== 'android',
+      multiple,
+      base64: false,
+    });
+    if (result.canceled) return { files, errors };
+    for (const asset of result.assets) {
+      try {
+        files.push(Platform.OS === 'android' ? await importAndroidDocument(asset) : await selected(asset));
+      } catch (err) {
+        errors.push(`${asset.name || 'File'}: ${err instanceof Error ? err.message : 'Unsupported file.'}`);
+      }
+    }
+    return { files, errors };
   }
   if (source === 'scan' && Platform.OS !== 'web') {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) throw new Error('Camera permission is required to take a photo.');
   }
-  const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1, allowsEditing: false };
+  const options: ImagePicker.ImagePickerOptions = {
+    mediaTypes: ['images'],
+    quality: 1,
+    allowsEditing: false,
+    ...(source === 'gallery' && multiple && { allowsMultipleSelection: true }),
+  };
   const result = source === 'scan' ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
-  if (!result.canceled) return selectedImage(result.assets[0]);
+  if (result.canceled) return { files, errors };
+  for (const asset of result.assets) {
+    try {
+      files.push(await selectedImage(asset));
+    } catch (err) {
+      errors.push(`${asset.fileName || 'Image'}: ${err instanceof Error ? err.message : 'Unsupported image.'}`);
+    }
+  }
+  return { files, errors };
 }
 async function importAndroidDocument(asset: DocumentPicker.DocumentPickerAsset): Promise<PickedFile> {
   const mimeType = supportedMime(asset.name, asset.mimeType);
@@ -208,4 +242,82 @@ export async function shareDocumentFile(file: VaultFile, url: string) {
   if (Platform.OS === 'web') { await Linking.openURL(url); return; }
   if (!await Sharing.isAvailableAsync()) throw new Error('Sharing is unavailable on this device.');
   await withLocalFile(file, url, local => Sharing.shareAsync(local.uri, { mimeType: file.mime_type, dialogTitle: file.name }));
+}
+
+export type BulkShareResult = {
+  shared: string[];
+  failed: { id: string; name: string; reason: string }[];
+  unsupported?: boolean;
+};
+
+/**
+ * Share one or more private documents using the platform share sheet.
+ * Each temporary local file is deleted immediately after sharing (or on error).
+ * On Expo Go / expo-sharing, multiple native files are shared sequentially.
+ */
+export async function shareDocumentFiles(
+  items: { file: VaultFile; getUrl: () => Promise<string> }[],
+  onProgress?: (index: number, total: number, name: string) => void,
+): Promise<BulkShareResult> {
+  const result: BulkShareResult = { shared: [], failed: [] };
+  if (!items.length) return result;
+  if (Platform.OS === 'web') {
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    if (items.length === 1) {
+      try {
+        const url = await items[0].getUrl();
+        await Linking.openURL(url);
+        result.shared.push(items[0].file.id);
+      } catch {
+        result.failed.push({ id: items[0].file.id, name: items[0].file.name, reason: 'Could not open file to share.' });
+      }
+      return result;
+    }
+    if (!nav || typeof nav.share !== 'function' || typeof nav.canShare !== 'function' || typeof globalThis.File !== 'function') {
+      return { ...result, unsupported: true };
+    }
+    const webFiles: globalThis.File[] = [];
+    const preparedIds: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const { file, getUrl } = items[i];
+      onProgress?.(i + 1, items.length, file.name);
+      try {
+        const url = await getUrl();
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Download failed.');
+        const blob = await response.blob();
+        verifyDownloadSize(file, blob.size);
+        webFiles.push(new globalThis.File([blob], documentDownloadName(file), { type: file.mime_type }));
+        preparedIds.push(file.id);
+      } catch {
+        result.failed.push({ id: file.id, name: file.name, reason: 'Could not prepare file.' });
+      }
+    }
+    if (!webFiles.length) return result;
+    if (!nav.canShare({ files: webFiles })) {
+      return { ...result, failed: [], unsupported: true };
+    }
+    await nav.share({ files: webFiles });
+    result.shared.push(...preparedIds);
+    return result;
+  }
+
+  if (!await Sharing.isAvailableAsync()) {
+    return { ...result, unsupported: true };
+  }
+  for (let i = 0; i < items.length; i++) {
+    const { file, getUrl } = items[i];
+    onProgress?.(i + 1, items.length, file.name);
+    try {
+      const url = await getUrl();
+      await withLocalFile(file, url, local => Sharing.shareAsync(local.uri, {
+        mimeType: file.mime_type,
+        dialogTitle: items.length > 1 ? `Share (${i + 1}/${items.length}): ${file.name}` : file.name,
+      }));
+      result.shared.push(file.id);
+    } catch {
+      result.failed.push({ id: file.id, name: file.name, reason: 'Could not share file.' });
+    }
+  }
+  return result;
 }

@@ -1,5 +1,6 @@
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback } from 'react';
 import { Pressable, View } from 'react-native';
 import { SectionHeading } from '@/components/dashboard/cards';
 import { Row } from '@/components/dashboard/controls';
@@ -20,16 +21,31 @@ import { formatDisplayDate } from '@/lib/date';
 
 export default function Profile() {
   const { prefs } = usePreferences();
-  const { profile, education, email, retry } = useProfile();
+  const { profile, education, singletons, email, retry, reload } = useProfile();
   const { files, loading: documentsLoading, error: documentsError } = useVault();
   const hasPersonalDocuments = files.some(file => !file.family_profile_id && groupFor(file) === 'Personal');
   const theme = useTheme();
   const card = useCardStyle();
+  useFocusEffect(useCallback(() => { reload(); }, [reload]));
+
   const personal = profile.data;
+  const personalSummary = personal
+    ? [
+        personal.name,
+        formatDisplayDate(personal.birthDate, personal.birthDate),
+        singletons.gender,
+        singletons.blood_group,
+        singletons.nationality,
+        singletons.place_of_birth,
+      ]
+    : [];
+  const identitySummary = groups.identity.map(field => singletons[field] ?? '');
   const categories = personal ? [
-    ['personal', 'Personal Details', 'name', groups.personal.map((field) => field === 'birthDate' ? formatDisplayDate(personal[field], personal[field]) : personal[field])],
+    ['personal', 'Personal Details', 'name', personalSummary],
+    ['identity', 'Identity Documents', 'aadhaar_number', identitySummary],
     ['contact', 'Contact', 'phone', [email, ...groups.contact.map((field) => personal[field])]],
   ] as const : [];
+
   return (
     <ModuleScreen menu>
       <View style={[styles.row, { paddingHorizontal: 3 }]}>
@@ -60,7 +76,7 @@ export default function Profile() {
                 detail={[entry.value, entry.organization, entry.end_date ? formatDisplayDate(entry.end_date, entry.end_date) : ''].filter(Boolean).join(' • ')}
                 onPress={() => router.push({ pathname: '/edit-information', params: { group: 'education', itemId: entry.id } })} />
             ))}
-            <Row leading={<FieldIcon field="degree" size={30} />} title="Add Education"
+            <Row leading={<FieldIcon field="degree" size={30} />} title="Education"
               detail={education.data.length ? undefined : 'Add your education details'}
               onPress={() => router.push({ pathname: '/edit-information', params: { group: 'education' } })} />
           </View>

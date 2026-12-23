@@ -28,7 +28,7 @@ function setup(dbResults=[],storageResults={},signedIn=user) {
   }]));
   const supabase = { auth:{getSession:async()=>({data:{session:{user:{id:signedIn}}}})}, storage:{from:bucket=>{assert.equal(bucket,'documents');return storage;}}, from:table=>{
     const call={table,steps:[]};calls.push(call);const builder={};
-    for(const method of ['select','eq','neq','order','range','limit','in','maybeSingle','single','insert','update','delete']) builder[method]=(...args)=>{call.steps.push([method,...args]);return builder;};
+    for(const method of ['select','eq','is','neq','order','range','limit','in','maybeSingle','single','insert','update','delete']) builder[method]=(...args)=>{call.steps.push([method,...args]);return builder;};
     builder.then=(resolve,reject)=>{try{assert.ok(dbResults.length,`Unexpected ${table} query`);return Promise.resolve(dbResults.shift()).then(resolve,reject);}catch(error){return Promise.reject(error).then(resolve,reject);}};
     return builder;
   }};
@@ -499,4 +499,24 @@ test('internal review receipts stay outside document display, search, field read
   const writer = setup([fail()]);
   await assert.rejects(writer.service.saveDocumentField(user,id,receipt.id,'forged','verified'));
   assert.ok(writer.calls[0].steps.some(step=>step[0]==='neq'&&step[1]==='field_name'&&step[2]==='document_review_receipt'));
+});
+
+test('hash reservation precedes storage and independent retries recover one owned object',async()=>{
+ const fingerprint='a'.repeat(64);
+ const first=setup([ok(row),ok(row)],{upload:[ok({})]});
+ assert.equal((await first.service.uploadHashedDocument(user,id,draft,pdf,fingerprint)).id,id);
+ assert.equal(first.calls[0].steps.find(s=>s[0]==='insert')[1].content_sha256,fingerprint);
+ assert.deepEqual(first.storageCalls.map(c=>c.method),['upload']);
+ const competing=setup([fail('23505',409),ok(row)],{exists:[ok(true)]});
+ await assert.rejects(competing.service.uploadHashedDocument(user,'another',draft,pdf,fingerprint),competing.service.DuplicateDocumentError);
+ assert.deepEqual(competing.storageCalls.map(c=>c.method),['exists']);
+ assert.ok(competing.calls[1].steps.some(s=>s[0]==='is'&&s[1]==='family_profile_id'&&s[2]===null));
+ const recovery=setup([ok(row)],{exists:[ok(false)],upload:[ok({})]});
+ assert.equal((await recovery.service.uploadHashedDocument(user,'another',draft,pdf,fingerprint,data.displayFile(row))).id,id);
+ assert.deepEqual(recovery.storageCalls.map(c=>c.method),['exists','upload']);
+ const racing=setup([fail('23505',409),ok(row),ok(row)],{exists:[ok(false)],upload:[{data:null,error:{code:'Duplicate',status:409}}],download:[ok(new Blob([pdf]))]});
+ await assert.rejects(racing.service.uploadHashedDocument(user,'another',draft,pdf,fingerprint),racing.service.DuplicateDocumentError);
+ assert.deepEqual(racing.storageCalls.map(c=>c.method),['exists','upload','download']);
+ const wrong=setup([],{});await assert.rejects(wrong.service.uploadHashedDocument(user,'another',draft,pdf,fingerprint,data.displayFile({...row,owner_user_id:'other'})),wrong.service.UnconfirmedDocumentOperation);
+ assert.equal(wrong.storageCalls.length,0);
 });

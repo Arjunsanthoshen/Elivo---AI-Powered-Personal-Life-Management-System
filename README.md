@@ -62,14 +62,14 @@ The Vault uses the existing private Supabase `documents` bucket and `public.docu
 
 PDF and supported image files up to 10 MB can be picked on-device. Images are previewed with a short-lived signed URL; PDFs open in the system document viewer or browser. Native downloads and sharing use temporary cache files. Android needs a compatible installed PDF viewer to open a PDF directly.
 
-Authenticated users require owner-scoped SELECT, INSERT, UPDATE and DELETE on `documents`, SELECT and UPDATE on `document_fields`, and SELECT, INSERT and DELETE in their own storage path. The existing schema cascades document deletion to `document_fields`, `document_chunks` and `health_measurements`; `reminders` and `profile_items` keep their records and clear their document references. The Vault displays owner-scoped metadata only when its private storage object exists and is nonempty. If uploading the file succeeds but saving its metadata fails, retry the same selected upload to verify the original bytes and complete the metadata write. The account-scoped cleanup journal tracks explicit deletions only. Retry pending deletion cleanup from the Vault; files with existing metadata references are retained.
+Authenticated users require owner-scoped SELECT, INSERT, UPDATE and DELETE on `documents`, SELECT, INSERT and UPDATE on `document_fields`, SELECT, INSERT and UPDATE on `reminders`, and SELECT, INSERT and DELETE in their own storage path. The existing schema cascades document deletion to `document_fields`, `document_chunks` and `health_measurements`; `reminders` and `profile_items` keep their records and clear their document references. The Vault displays owner-scoped metadata only when its private storage object exists and is nonempty. If a reserved upload is interrupted, retry the same selected file to finish the existing reservation. The account-scoped cleanup journal tracks explicit deletions only. Retry pending deletion cleanup from the Vault; files with existing metadata references are retained.
 
 Run `node tests/document-service.test.cjs` for automated service and recovery tests. The explicitly opt-in live integration command `node tests/document-service.live.cjs` uses the existing backend configuration, creates disposable confirmed users and synthetic files, verifies authenticated storage and database access, and deletes only its own fixtures afterward. No extraction services are called.
 
 ### Automatic Vault categories
 
-Select a file and enter its title when uploading. The Vault initially displays
-**Uncategorised**. After extraction and the local Python classification stage,
+Select one or more files when uploading. The Vault initially displays
+**Uncategorised**. After extraction and the local Python classification stage (using extracted content and the original filename as supporting evidence),
 the saved broad classification determines the Vault category:
 
 | Classification | Vault category |
@@ -79,7 +79,7 @@ the saved broad classification determines the Vault category:
 | Invoice, receipt, bank statement, utility bill or tax document | Finance |
 | Medical report | Health |
 | Insurance policy | Insurance |
-| Contract | Other |
+| Contract and travel tickets | Other |
 | Unknown, ambiguous or low-confidence classification | Uncategorised |
 
 Automatic assignment requires classifier confidence of at least 0.80 (a
@@ -249,7 +249,7 @@ accepted values remain available; ambiguous fields require clarification or remo
 Document Review has compact editable inputs in **Needs Review** and **Matched**.
 Only actual matches appear in the latter. The X beside a field removes it from the
 pending review, and Undo restores it. **Save Changes** submits one complete batch
-of eligible fields, removals, edited title and category. **Cancel** discards drafts
+of eligible fields, removals, edited title, category and detected reminders. **Cancel** discards drafts
 and leaves the uploaded document available. Low-value fields and citations are under
 **Show All Extracted Details**. Previously dismissed fields can be restored there.
 
@@ -261,10 +261,20 @@ trusted facts when appropriate. Family profile items retain their exact member-s
 category and verified ownership. The existing optional `source_document_id` is cleared
 on source deletion, so accepted information remains available. No Gemini call is involved.
 
-**One-time database setup.** Run `backend/sql/save_document_review.sql` in the
+**One-time database setup.** Apply `backend/sql/document_vault_features.sql` before
+`backend/sql/save_document_review.sql` in the
 Supabase SQL Editor for the configured project. It installs an authenticated,
 security-invoker PostgreSQL function using the existing tables and RLS policies.
-No new table or column is introduced. The function checks the document, profile and
+The first migration adds scoped SHA-256 fingerprints and persisted reminder
+decisions to documents. The unique index permits the same bytes in different
+accounts or family profiles. A hash-scoped metadata reservation gives concurrent
+uploads one private object path, and retries finish incomplete reservations. Legacy documents are compared locally by their
+original bytes when a matching fingerprint is unavailable. The transaction
+creates accepted deadlines (including future deadlines, travel journeys and unfamiliar document events) in the existing reminders table, using the
+document's owner and family profile. Removed proposals are recorded without
+creating reminders. Single uploads open the viewer when review is unnecessary;
+manual review remains available from the viewer and the Needs Review action on Vault cards. Deadline candidates are evaluated in the device time zone at review and save time. Past events are excluded, expired documents show their expiry date on the Vault card, and reminder titles, dates and optional times remain editable until atomic approval. Ticket extraction supports bus, train and flight bookings, keeps passenger values out of routine profile suggestions, and uses the selected device time zone for journey reminders. The current transaction supplies the live schema’s required reminder type and confirmation flag.
+The function checks the document, profile and
 field snapshots, commits all changes in one transaction, and records a receipt for
 idempotent retries. If validation or a database write fails, the entire transaction
 rolls back. If the function is absent, the API explicitly blocks saving instead of

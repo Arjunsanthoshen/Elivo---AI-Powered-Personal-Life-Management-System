@@ -6,7 +6,17 @@ export const processingStages = [
   'analysis_failed', 'analysis_blocked', 'completed', 'health_workflow', 'health_processing',
 ] as const;
 export type ProcessingStage = typeof processingStages[number];
-export type ProcessingState = { stage: ProcessingStage; reason?: string; error?: string; documentType?: string };
+export type ProcessingState = {
+  stage: ProcessingStage;
+  reason?: string;
+  error?: string;
+  documentType?: string;
+  queued?: boolean;
+  needsReview?: boolean;
+  expiryDate?: string;
+  checkedAt?: number;
+};
+export type SearchMatch = { document_id: string; matched_fields: string[] };
 
 const activeStages: ProcessingStage[] = ['extracting', 'analyzing', 'health_processing'];
 export const isProcessing = (stage?: ProcessingStage) => stage !== undefined && activeStages.includes(stage);
@@ -24,6 +34,52 @@ export function processingLabel(stage: ProcessingStage) {
     health_workflow: 'Health extraction workflow',
     health_processing: 'Health report processing…',
   })[stage];
+}
+
+export type VaultRowStatus = {
+  label: string;
+  tone: 'info' | 'warning' | 'error' | 'muted';
+  active?: boolean;
+};
+
+/**
+ * Return a Vault row status indicator ONLY when actionable or in progress.
+ * Completed/verified documents with nothing pending return undefined to keep
+ * rows clean and uncluttered.
+ */
+export function vaultRowStatus(
+  processingStatus: string | undefined,
+  state?: ProcessingState & { running?: boolean },
+): VaultRowStatus | undefined {
+  if (state?.error || state?.stage === 'extraction_failed' || state?.stage === 'analysis_failed' || processingStatus === 'failed') {
+    return { label: 'Failed', tone: 'error' };
+  }
+  if (state?.stage === 'analysis_blocked') {
+    return { label: 'Needs attention', tone: 'warning' };
+  }
+  if (state?.queued && !state.running) {
+    return { label: 'Queued', tone: 'muted' };
+  }
+  if (state?.running || isProcessing(state?.stage) || processingStatus === 'processing') {
+    const label = state?.stage === 'analyzing'
+      ? 'Analysing…'
+      : state?.stage === 'extracting'
+        ? 'Extracting text…'
+        : state?.stage === 'health_processing'
+          ? 'Processing…'
+          : 'Analysing…';
+    return { label, tone: 'info', active: true };
+  }
+  if (state?.stage === 'uploaded' || processingStatus === 'uploaded') {
+    return { label: 'Uploading…', tone: 'muted' };
+  }
+  if (state?.stage === 'text_ready') {
+    return { label: 'Analysing…', tone: 'info' };
+  }
+  if (state?.stage === 'completed' && state.needsReview) {
+    return { label: 'Needs review', tone: 'warning' };
+  }
+  return undefined;
 }
 
 export function processingMessage(state: ProcessingState) {
@@ -53,7 +109,7 @@ async function request(userId: string, id: string, action: 'processing' | 'extra
   const timeout = setTimeout(abort, action === 'processing' ? 20_000 : 300_000);
   const send = (token: string) => fetch(`${API_BASE_URL}/api/documents/${encodeURIComponent(id)}/${action}${action === 'analyze' && reprocess ? '?reprocess=true' : ''}`, {
     method: action === 'processing' ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: controller.signal,
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-Elivo-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC' }, signal: controller.signal,
   });
   try {
     let response = await send(await session());
@@ -79,7 +135,58 @@ async function request(userId: string, id: string, action: 'processing' | 'extra
 export async function getProcessingState(userId: string, id: string, signal: AbortSignal): Promise<ProcessingState> {
   const body = await request(userId, id, 'processing', signal);
   if (!processingStages.includes(body.stage)) throw new Error('The backend returned an unknown processing stage.');
-  return { stage: body.stage, reason: body.reason, ...(typeof body.document_type === 'string' && { documentType: body.document_type }) };
+  return {
+    stage: body.stage,
+    reason: body.reason,
+    ...(typeof body.document_type === 'string' && { documentType: body.document_type }),
+    ...(typeof body.needs_review === 'boolean' && { needsReview: body.needs_review }),
+    ...(typeof body.expiry_date === 'string' && { expiryDate: body.expiry_date }),
+    checkedAt: Date.now(),
+  };
+}
+
+export async function searchDocuments(
+  userId: string,
+  query: string,
+  signal: AbortSignal,
+  options?: { familyProfileId?: string; category?: string },
+): Promise<SearchMatch[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const getToken = async (refresh = false) => {
+    const result = refresh ? await supabase.auth.refreshSession() : await supabase.auth.getSession();
+    if (result.error || result.data.session?.user.id !== userId) {
+      throw new ProcessingRequestError(401, 'Sign in to the owning account and retry.');
+    }
+    return result.data.session.access_token;
+  };
+  const params = new URLSearchParams({ q: trimmed });
+  if (options?.familyProfileId) params.set('family_profile_id', options.familyProfileId);
+  if (options?.category && options.category !== 'All') params.set('category', options.category);
+
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener('abort', abort);
+  if (signal.aborted) controller.abort();
+  const timeout = setTimeout(abort, 15_000);
+  const send = (token: string) => fetch(`${API_BASE_URL}/api/documents/search?${params.toString()}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    signal: controller.signal,
+  });
+  try {
+    let response = await send(await getToken());
+    if (response.status === 401) response = await send(await getToken(true));
+    if (!response.ok) throw new ProcessingRequestError(response.status, 'Couldn’t search documents.');
+    const body = await response.json();
+    if (!Array.isArray(body?.matches)) return [];
+    return body.matches.filter((item: unknown): item is SearchMatch =>
+      Boolean(item && typeof item === 'object' && typeof (item as SearchMatch).document_id === 'string'),
+    );
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', abort);
+  }
 }
 
 export async function processDocument(

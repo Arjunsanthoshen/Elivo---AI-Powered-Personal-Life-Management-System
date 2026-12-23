@@ -19,6 +19,8 @@ class StatusTests(unittest.TestCase):
         self.client = Mock()
         self.classification = self.client.table.return_value.select.return_value.eq.return_value.eq.return_value.in_.return_value.limit.return_value.execute.return_value
         self.classification.data = []
+        self.pending = self.client.table.return_value.select.return_value.eq.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value
+        self.pending.data = []
         self.artifact = {"pages": [{"page_number": 1, "text": "synthetic text", "method": "digital"}]}
         self.user = AuthenticatedUser(id=OWNER, access_token="synthetic")
         for module, name, result in [
@@ -82,3 +84,16 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.stage(), "uploaded")
         self.doc["storage_path"] = f"{OWNER}/health/legacy-report.pdf"
         self.assertEqual(self.stage(), "health_workflow")
+
+
+    def test_expiry_is_available_even_if_profile_reconciliation_fails(self):
+        self.doc["processing_status"] = "completed"
+        self.classification.data = [
+            {"field_name": CLASSIFICATION_FIELD, "field_value": "driving_licence"},
+            {"field_name": VERSION_FIELD, "field_value": ENGINE_VERSION},
+            {"field_name": "expiry_date", "field_value": "01/01/2020",
+             "normalized_value": "2020-01-01", "review_status": "pending"},
+        ]
+        result = documents.document_processing(UUID(DOC_ID), Response(), self.user)
+        self.assertEqual(result["stage"], "completed")
+        self.assertEqual(result["expiry_date"], "2020-01-01")

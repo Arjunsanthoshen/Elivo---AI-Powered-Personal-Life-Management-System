@@ -89,18 +89,53 @@ def money_parts(value: str) -> tuple[str, str | None] | None:
     return number, (currency(unit) if unit else None)
 
 
+def location_key(value: str | None) -> str | None:
+    """Reject instructions and prose while retaining a grounded place name."""
+    if not value:
+        return None
+    value = clean(value)
+    if len(value) > 120 or len(value.split()) > 12 or not any(c.isalpha() for c in value):
+        return None
+    if re.search(r"\b(?:free travel|allowed only|travel is|travel are|permitted|not valid|valid only|valid for|"
+                 r"please|must|should|shall|cannot|will be|subject to|terms and conditions|learn more|know more|"
+                 r"visit our|no refund|cancellation|eligible|ticket is|tickets are|proof of|passengers? (?:are|must|should))\b", value, re.I):
+        return None
+    if re.search(r"https?://|www\.|[!?;]|\b(?:is|are)\s+(?:allowed|required|provided)\b", value, re.I):
+        return None
+    return re.sub(r"[^\w]+", " ", value.casefold()).strip() or None
+
+
 def normalize(kind: str, raw: str) -> Normalized | None:
     value = clean(raw).strip(" :;|")
     if not value or len(value) > 500 or value.casefold() in {"n/a", "na", "none", "nil", "unknown", "not available", "-", "--", "tbd", "sample", "null"}:
         return None
     if kind == "date":
         return normalize_date(value)
+    if kind == "time":
+        match = re.fullmatch(r"(\d{1,2})[:.](\d{2})(?:\s*([AP]\.?M\.?))?(?:\s*(?:hrs?|hours?|IST|UTC|GMT))?", value, re.I)
+        if not match and re.fullmatch(r"\d{4}(?:\s*(?:hrs?|hours?|IST|UTC|GMT))?", value, re.I):
+            match = re.fullmatch(r"(\d{2})(\d{2})()(?:\s*(?:hrs?|hours?|IST|UTC|GMT))?", value, re.I)
+        if not match:
+            return None
+        hour, minute = int(match[1]), int(match[2])
+        meridiem = match[3]
+        if minute > 59 or (meridiem and not 1 <= hour <= 12) or (not meridiem and hour > 23):
+            return None
+        if meridiem:
+            hour = hour % 12 + (12 if meridiem.upper().startswith("P") else 0)
+        return Normalized(f"{hour:02d}:{minute:02d}")
+    if kind == "booking_ref":
+        compact = re.sub(r"[- ]", "", value).upper()
+        return Normalized(compact) if re.fullmatch(r"[A-Z0-9]{5,24}", compact) and len(value.split()) <= 2 else None
+    if kind == "location":
+        return Normalized(value) if location_key(value) else None
+
     if kind == "year":
         return Normalized(value) if re.fullmatch(r"(?:19|20)\d{2}", value) else None
     if kind == "name":
         if len(value) > 100 or len(value.split()) > 10 or not any(c.isalpha() for c in value):
             return None
-        if not all(c.isalpha() or c in " .'-’" or unicodedata.category(c).startswith("M") for c in value):
+        if not all(c.isalpha() or c in " .,'-’" or unicodedata.category(c).startswith("M") for c in value):
             return None
     elif kind == "email":
         if not re.fullmatch(EMAIL, value) or ".." in value:

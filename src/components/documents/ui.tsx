@@ -6,31 +6,102 @@ import { ThemedText } from '@/components/themed-text';
 import { Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
-import { categories, statusLabel, type VaultFile } from './data';
+import { categories, expiredStatusLabel, type VaultFile } from './data';
 import { fileType } from './file-type';
 import { FileTypeIcon } from './file-type-icon';
-import { isProcessing, processingLabel, type ProcessingState } from './processing';
+import { vaultRowStatus, type ProcessingState } from './processing';
 export { ModuleScreen as DocumentScreen, Icon, icons, styles } from '@/components/module-screen';
 
-export function FileRow({ file, onPress, onRemove, processingState }: {
+export function FileRow({ file, onPress, onLongPress, onRemove, processingState, matchHint, onReview, selectionMode, selected }: {
   file: Pick<VaultFile, 'category' | 'name' | 'size' | 'mime_type'> & Partial<Pick<VaultFile, 'processing_status' | 'storage_path'>>;
-  onPress?: () => void; onRemove?: () => void; processingState?: ProcessingState & { running?: boolean };
+  onPress?: () => void;
+  onLongPress?: () => void;
+  onRemove?: () => void;
+  processingState?: ProcessingState & { running?: boolean };
+  matchHint?: string;
+  onReview?: () => void;
+  selectionMode?: boolean;
+  selected?: boolean;
 }) {
   const card = useCardStyle();
   const theme = useTheme();
   const format = fileType(file.mime_type, file.name, file.storage_path);
-  const status = processingState ? processingLabel(processingState.stage) : file.processing_status && statusLabel(file.processing_status);
-  const statusColor = processingState?.error || processingState?.stage.endsWith('_failed') || file.processing_status === 'failed' ? theme.error : processingState?.running || isProcessing(processingState?.stage) || file.processing_status === 'processing' ? theme.info : theme.textSecondary;
+  const status = onRemove ? undefined : vaultRowStatus(file.processing_status, processingState);
+  const expired = !onRemove && processingState?.stage === 'completed' ? expiredStatusLabel(processingState.expiryDate) : undefined;
+  const reviewAction = !selectionMode && !!onReview && status?.label === 'Needs review';
+  const statusColor = status?.tone === 'error'
+    ? theme.error
+    : status?.tone === 'warning'
+      ? theme.warning
+      : status?.tone === 'info'
+        ? theme.info
+        : theme.textSecondary;
   const content = <>
+    {selectionMode && (
+      <View
+        style={[
+          styles.center,
+          {
+            width: 24,
+            height: 24,
+            borderRadius: 12,
+            borderWidth: 1.5,
+            borderColor: selected ? theme.button : theme.textSecondary,
+            backgroundColor: selected ? theme.button : 'transparent',
+          },
+        ]}>
+        {selected && <Icon name="check" size={16} color="onButton" />}
+      </View>
+    )}
     <FileTypeIcon mimeType={file.mime_type} name={file.name} storagePath={file.storage_path} />
     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
       <ThemedText numberOfLines={2} style={[Typography.link, { lineHeight: 20 }]}>{file.name}</ThemedText>
       <ThemedText themeColor="textSecondary" style={Typography.compact}>{file.category} · {file.size} · {format.label}</ThemedText>
-      {status && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>{processingState?.running && <ActivityIndicator size="small" color={theme.accent} />}<ThemedText style={[Typography.compact, { color: statusColor, flexShrink: 1 }]}>{processingState?.error ? 'Processing needs attention' : status}</ThemedText></View>}
+      {status && !reviewAction && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+          {status.active && <ActivityIndicator size="small" color={theme.accent} />}
+          <ThemedText style={[Typography.compact, { color: statusColor, fontWeight: status.tone === 'warning' || status.tone === 'error' ? '600' : '400', flexShrink: 1 }]}>
+            {status.label}
+          </ThemedText>
+        </View>
+      )}
+      {expired && <ThemedText type="smallBold" style={Typography.compact} themeColor="warning">{expired}</ThemedText>}
+      {matchHint && !status && (
+        <ThemedText numberOfLines={1} themeColor="accent" style={Typography.compact}>
+          Matched · {matchHint}
+        </ThemedText>
+      )}
     </View>
-    {onRemove ? <Pressable accessibilityRole="button" accessibilityLabel="Remove file" onPress={onRemove} style={[styles.center, { width: 40, height: 40 }]}><Icon name="plus" rotation={45} /></Pressable> : onPress && <Icon name="next" size={16} color="textSecondary" />}
+    {!selectionMode && (onRemove ? <Pressable accessibilityRole="button" accessibilityLabel="Remove file" onPress={onRemove} style={[styles.center, { width: 40, height: 40 }]}><Icon name="plus" rotation={45} /></Pressable> : onPress && <Icon name="next" size={16} color="textSecondary" />)}
   </>;
-  return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={[file.name, format.label, file.category, file.size, status].filter(Boolean).join(', ')} onPress={onPress} style={({ pressed }) => [card, styles.row, { paddingHorizontal: 12, minHeight: 76, opacity: pressed ? 0.75 : 1 }]}>{content}</Pressable> : <View style={[card, styles.row]}>{content}</View>;
+  const a11yLabel = [
+    selectionMode ? (selected ? 'Selected' : 'Not selected') : undefined,
+    file.name,
+    format.label,
+    file.category,
+    file.size,
+    status?.label,
+    expired,
+  ].filter(Boolean).join(', ');
+  const selectedStyle = selectionMode && selected ? { borderColor: theme.accent, backgroundColor: theme.tile } : undefined;
+  if (onPress && reviewAction) return <View style={[card, { overflow: 'hidden' }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={a11yLabel} onPress={onPress} onLongPress={onLongPress} delayLongPress={300} style={({ pressed }) => [styles.row, { paddingHorizontal: 12, minHeight: 72, opacity: pressed ? 0.75 : 1 }]}>{content}</Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Needs Review: ${file.name}`} onPress={onReview} style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, minHeight: 40, borderTopWidth: 1, borderColor: theme.divider, opacity: pressed ? 0.7 : 1 }]}>
+      <ThemedText type="smallBold" themeColor="accent">Needs Review</ThemedText><Icon name="next" size={16} color="accent" />
+    </Pressable>
+  </View>;
+  return onPress ? (
+    <Pressable
+      accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+      accessibilityState={selectionMode ? { checked: !!selected } : undefined}
+      accessibilityLabel={a11yLabel}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={300}
+      style={({ pressed }) => [card, styles.row, { paddingHorizontal: 12, minHeight: 72, opacity: pressed ? 0.75 : 1 }, selectedStyle]}>
+      {content}
+    </Pressable>
+  ) : <View style={[card, styles.row]}>{content}</View>;
 }
 export function DocumentStatus({ loading, error, retry }: { loading?: boolean; error?: string; retry?: () => void }) {
   const theme = useTheme();

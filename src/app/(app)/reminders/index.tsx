@@ -1,8 +1,9 @@
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
 import { Icon, icons, ModuleScreen, styles } from '@/components/module-screen';
-import { formatDate, groupReminders, today } from '@/components/reminders/data';
+import { formatDate, groupReminders, reminderClock, today } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
@@ -15,7 +16,8 @@ const shortcuts = [
 ] as const;
 
 export default function Reminders() {
-  const { items, completed, setCompleted } = useReminders();
+  const { items, completed, setCompleted, refresh, error } = useReminders();
+  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   const theme = useTheme();
   const card = useCardStyle();
   const groups = groupReminders(items, completed, today());
@@ -36,6 +38,7 @@ export default function Reminders() {
           onPress={() => router.push('/reminders/details')}
         />
       }>
+      {error && <ThemedText themeColor="error">{error}</ThemedText>}
       <View
         style={{
           flexDirection: 'row',
@@ -95,7 +98,7 @@ export default function Reminders() {
                 <View style={{ flex: 1 }}>
                   <ThemedText style={styles.label}>{item.title}</ThemedText>
                   <ThemedText style={Typography.caption} themeColor="textSecondary">
-                    Due {formatDate(item.due)}
+                    Due {formatDate(item.due)}{reminderClock(item) ? ` · ${reminderClock(item)}` : ''}
                   </ThemedText>
                 </View>
                 <Icon name="next" size={18} />

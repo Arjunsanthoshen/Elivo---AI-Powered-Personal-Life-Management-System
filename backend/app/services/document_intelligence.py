@@ -1,5 +1,6 @@
 """Local rule analysis and owner-scoped, review-preserving field reconciliation."""
 from uuid import UUID, uuid5
+import json
 import re
 
 from app.services.rule_intelligence import Analysis, analyze_pages
@@ -107,6 +108,27 @@ def analysis_current(fields: list[dict]) -> bool:
             and any(row.get("field_name") == VERSION_FIELD and row.get("field_value") == ENGINE_VERSION for row in fields))
 
 
+def extraction_ambiguities(fields: list[dict]) -> list[str]:
+    marker = next((row.get("normalized_value") for row in fields if row.get("field_name") == VERSION_FIELD), None)
+    if not marker or marker == ENGINE_VERSION:
+        return []
+    try:
+        names = json.loads(marker)
+        if isinstance(names, list) and all(isinstance(name, str) for name in names):
+            return names
+    except (ValueError, TypeError):
+        pass
+    return []
+
+
+TRAVEL_TYPES = frozenset({"travel_ticket", "bus_ticket", "train_ticket", "flight_ticket"})
+
+
+def is_travel_document(fields):
+    return any(row.get("field_name") in {CLASSIFICATION_FIELD, PARENT_FIELD, SUBTYPE_FIELD}
+               and row.get("field_value") in TRAVEL_TYPES for row in fields)
+
+
 def public_fields(fields: list[dict]) -> list[dict]:
     return [row for row in fields if row.get("field_name") not in INTERNAL_FIELDS]
 
@@ -153,7 +175,7 @@ def machine_changes(row: dict, fresh: dict) -> dict:
             if row.get(key) != fresh[key]}
 
 
-def save_fields(client, document: dict, rows: list[dict]) -> list[dict]:
+def save_fields(client, document: dict, rows: list[dict], ambiguities: tuple[str, ...] = ()) -> list[dict]:
     """Refresh machine proposals, retain review decisions, and stamp completion.
 
     A verified generic row is renamed in place only when the new specific
@@ -169,6 +191,12 @@ def save_fields(client, document: dict, rows: list[dict]) -> list[dict]:
     marker = by_name.pop(VERSION_FIELD, None)
     if marker and marker["field_value"] != "pending":
         guarded_change(client, document, marker, {"field_value": "pending", "normalized_value": "pending"})
+
+    if is_travel_document(rows):
+        for name, old in list(by_name.items()):
+            if name not in fresh and machine_pending(old):
+                guarded_change(client, document, old, None)
+                del by_name[name]
 
     # A verified old broad classification is still correct as the parent of a
     # newly identified subtype. Move that reviewed row intact instead of
@@ -251,7 +279,7 @@ def save_fields(client, document: dict, rows: list[dict]) -> list[dict]:
     version = {"id": str(uuid5(UUID(str(document["id"])), VERSION_FIELD)),
                "document_id": document["id"], "owner_user_id": document["owner_user_id"],
                "field_name": VERSION_FIELD, "field_value": ENGINE_VERSION,
-               "normalized_value": ENGINE_VERSION, "review_status": "pending",
+               "normalized_value": json.dumps(sorted(set(ambiguities))) if ambiguities else ENGINE_VERSION, "review_status": "pending",
                "confidence_score": None, "page_number": None}
     client.table("document_fields").upsert(version, on_conflict="id").execute()
     return list_fields(client, document)

@@ -1,13 +1,12 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { randomUUID } from 'expo-crypto';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
 import { UNCATEGORISED, formatSize } from '@/components/documents/data';
-import { pickFile, readPickedFile, recoverImage, type PickedFile, type Source } from '@/components/documents/device-files';
+import { pickFiles, readPickedFile, recoverImage, type PickedFile, type Source } from '@/components/documents/device-files';
 import { DocumentScreen, FileRow, Icon, icons, styles } from '@/components/documents/ui';
 import { useVault } from '@/components/documents/vault';
-import { uploadErrorMessage } from '@/components/documents/service';
+import { DuplicateDocumentError, uploadErrorMessage } from '@/components/documents/service';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -16,19 +15,19 @@ import { useTheme } from '@/hooks/use-theme';
 const choices = [
   { key: 'scan', label: 'Take photo', icon: 'scan' },
   { key: 'gallery', label: 'Gallery', icon: 'file' },
-  { key: 'choose', label: 'Choose file', icon: 'choose' },
+  { key: 'choose', label: 'Choose files', icon: 'choose' },
 ] as const;
 
 export default function Upload() {
   const params = useLocalSearchParams<{ familyProfileId?: string }>();
-  const [file, setFile] = useState<PickedFile>();
+  const [files, setFiles] = useState<PickedFile[]>([]);
   const [source, setSource] = useState<Source>();
   const [picking, setPicking] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
+  const [duplicateId, setDuplicateId] = useState<string>();
   const lock = useRef(false);
-  const uploadId = useRef<string | undefined>(undefined);
-  const { upload, busy } = useVault();
+  const { upload, enqueueBatch, busy } = useVault();
   const theme = useTheme();
   const card = useCardStyle();
 
@@ -37,8 +36,7 @@ export default function Upload() {
     void recoverImage().then(
       value => {
         if (active && value) {
-          uploadId.current = randomUUID();
-          setFile(value);
+          setFiles([value]);
           setSource('gallery');
         }
       },
@@ -51,16 +49,28 @@ export default function Upload() {
     if (lock.current || busy) return;
     lock.current = true;
     setPicking(true);
-    setError(undefined);
+    setError(undefined); setDuplicateId(undefined);
     try {
-      const picked = await pickFile(key);
-      if (picked) {
-        uploadId.current = randomUUID();
-        setFile(picked);
+      const result = await pickFiles(key, true);
+      if (result.files.length) {
+        setFiles(current => {
+          const seen = new Set(current.map(item => item.uri));
+          const additions = result.files.filter(item => {
+            const signature = item.uri;
+            if (seen.has(signature)) return false;
+            seen.add(signature);
+            return true;
+          });
+          const next = [...current, ...additions];
+          return next;
+        });
         setSource(key);
       }
+      if (result.errors.length) {
+        setError(result.errors.join('\n'));
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Couldn’t select a file. Try again.');
+      setError(err instanceof Error ? err.message : 'Couldn’t select files. Try again.');
     } finally {
       lock.current = false;
       setPicking(false);
@@ -68,10 +78,18 @@ export default function Upload() {
   }
 
   async function submit() {
-    if (!file || lock.current || busy) return;
+    if (!files.length || lock.current || busy) return;
+    // Multiple documents: upload sequentially via VaultProvider's in-app queue
+    // and return straight to the Vault instead of forcing consecutive reviews.
+    if (files.length > 1) {
+      enqueueBatch(files, params.familyProfileId);
+      router.dismissTo('/documents');
+      return;
+    }
+    const file = files[0];
     lock.current = true;
     setUploading(true);
-    setError(undefined);
+    setError(undefined); setDuplicateId(undefined);
     try {
       let bytes: ArrayBuffer;
       try { bytes = await readPickedFile(file); }
@@ -80,26 +98,43 @@ export default function Upload() {
         return;
       }
       const initialTitle = file.name.trim().slice(0, 200) || 'Document';
-      const uploaded = await upload({ title: initialTitle, mimeType: file.mimeType, familyProfileId: params.familyProfileId }, bytes, uploadId.current);
-      router.replace({ pathname: '/documents/review', params: { id: uploaded.id } });
+      const uploaded = await upload({ title: initialTitle, mimeType: file.mimeType, familyProfileId: params.familyProfileId }, bytes);
+      router.replace({ pathname: '/documents/review', params: { id: uploaded.id, autoSkip: '1' } });
     } catch (err) {
-      setError(uploadErrorMessage(err));
+      if (err instanceof DuplicateDocumentError) setDuplicateId(err.file.id);
+      else setError(uploadErrorMessage(err));
     } finally {
       lock.current = false;
       setUploading(false);
     }
   }
 
+  function removeAt(index: number) {
+    setFiles(current => {
+      const next = current.filter((_, idx) => idx !== index);
+      if (!next.length) {
+        setSource(undefined);
+      }
+      return next;
+    });
+  }
+
   const disabled = picking || uploading || busy;
+  const uploadLabel = uploading
+    ? 'Uploading…'
+    : files.length > 1
+      ? `Upload ${files.length} Documents`
+      : 'Upload';
+
   return (
     <DocumentScreen
       hero="upload"
       footer={
         <Button
-          label={uploading ? 'Uploading…' : 'Upload'}
+          label={uploadLabel}
           icon={icons.cloud}
           tintIcon
-          disabled={disabled || !file}
+          disabled={disabled || !files.length}
           onPress={() => void submit()}
         />
       }>
@@ -123,27 +158,36 @@ export default function Upload() {
         ))}
       </View>
       <ThemedText themeColor="textSecondary" style={Typography.caption}>
-        Use Choose file for PDFs. PDF or supported image, up to 10 MB. Stored privately in your account.
+        Select one or more PDFs or supported images (up to 10 MB each). Files are stored privately in your account.
       </ThemedText>
       <View style={{ gap: 8 }}>
-        <ThemedText style={styles.label}>Selected File</ThemedText>
-        {file ? (
-          <FileRow
-            file={{ name: file.name, size: formatSize(file.size), category: UNCATEGORISED, mime_type: file.mimeType }}
-            onRemove={disabled ? undefined : () => { uploadId.current = undefined; setFile(undefined); setSource(undefined); }}
-          />
+        <ThemedText style={styles.label}>
+          {files.length > 1 ? `Selected Files (${files.length})` : 'Selected File'}
+        </ThemedText>
+        {files.length > 0 ? (
+          <View style={{ gap: Spacing.two }}>
+            {files.map((file, index) => (
+              <FileRow
+                key={`${file.uri}-${index}`}
+                file={{ name: file.name, size: formatSize(file.size), category: UNCATEGORISED, mime_type: file.mimeType }}
+                onRemove={disabled ? undefined : () => removeAt(index)}
+              />
+            ))}
+          </View>
         ) : (
           <View style={[card, { padding: 16, alignItems: 'center' }]}>
-            <ThemedText type="small" themeColor="textSecondary">Choose a file or take a photo to continue.</ThemedText>
+            <ThemedText type="small" themeColor="textSecondary">Choose files or take a photo to continue.</ThemedText>
           </View>
         )}
       </View>
       <ThemedText type="small" themeColor="textSecondary">
-        Title and category are suggested automatically after analysis. You can edit both on the review screen.
+        {files.length > 1
+          ? 'Files upload and analyse sequentially while Elivo stays open. Track progress and retries in the Vault.'
+          : 'Title and category are suggested automatically after analysis. You can edit both on the review screen.'}
       </ThemedText>
       {!!params.familyProfileId && (
         <ThemedText type="small" themeColor="textSecondary">
-          This report will be linked to the selected family profile.
+          Selected files will be linked to the chosen family profile.
         </ThemedText>
       )}
       {uploading && (
@@ -154,6 +198,7 @@ export default function Upload() {
           </ThemedText>
         </View>
       )}
+      {duplicateId && <View style={[card, { padding: 12, gap: 8 }]}><ThemedText>This document is already in your Vault.</ThemedText><Button label="Open Existing Document" variant="outline" onPress={() => router.replace({ pathname: '/documents/viewer', params: { id: duplicateId } })} /></View>}
       {!!error && <ThemedText accessibilityRole="alert" themeColor="error">{error}</ThemedText>}
     </DocumentScreen>
   );

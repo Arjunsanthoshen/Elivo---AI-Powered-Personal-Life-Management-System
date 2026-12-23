@@ -78,7 +78,7 @@ class AnalysisRouteTests(unittest.TestCase):
         self.user = AuthenticatedUser(id=OWNER, access_token="synthetic")
         for module, name, result in [
             (documents, "get_user_client", Mock()), (documents, "get_service_client", Mock()),
-            (documents, "owned_document", self.doc), (documents, "load_extracted_pages", PAGES),
+            (documents, "owned_document", self.doc), (documents, "load_analysis_source", (PAGES, None)),
             (documents, "transition_status", True), (documents, "save_analysis_failure", None),
             (intelligence, "list_fields", []), (intelligence, "save_fields", [{"field_name": "document_classification"}]),
         ]:
@@ -101,7 +101,7 @@ class AnalysisRouteTests(unittest.TestCase):
     def test_success_and_duplicate_no_external_ai(self):
         with patch("google.genai.Client", side_effect=AssertionError("No external AI")) as gemini:
             self.assertEqual(self.call()[0], 200)
-            rows = self.save_fields.call_args.args[-1]
+            rows = self.save_fields.call_args.args[2]
             self.assertEqual(rows[0]["field_value"], "invoice")
             gemini.assert_not_called()
         self.assertEqual(self.transition_status.call_args.args[-2:], ("processing", "completed"))
@@ -118,7 +118,7 @@ class AnalysisRouteTests(unittest.TestCase):
         status, body = self.call()
         self.assertEqual(status, 200)
         self.save_fields.assert_called_once()
-        self.load_extracted_pages.assert_called_once()
+        self.load_analysis_source.assert_called_once()
         self.assertEqual(self.transition_status.call_args.args[-2:], ("processing", "completed"))
 
     def test_versioned_existing_classification_is_cached(self):
@@ -128,7 +128,7 @@ class AnalysisRouteTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["fields"], existing[:1])
         self.save_fields.assert_not_called()
-        self.load_extracted_pages.assert_not_called()
+        self.load_analysis_source.assert_not_called()
         self.transition_status.assert_not_called()
 
     def test_failure_and_retry_preserve_text(self):
@@ -139,7 +139,7 @@ class AnalysisRouteTests(unittest.TestCase):
         self.assertEqual(self.transition_status.call_args.args[-2:], ("processing", "completed"))
         self.save_fields.side_effect = None
         self.assertEqual(self.call()[0], 200)
-        self.assertEqual(self.load_extracted_pages.call_count, 2)
+        self.assertEqual(self.load_analysis_source.call_count, 2)
 
     def test_category_is_assigned_after_fields_and_failed_write_retries_saved_classification(self):
         self.doc["document_type"] = PENDING_CATEGORY
@@ -151,22 +151,22 @@ class AnalysisRouteTests(unittest.TestCase):
             self.save_fields.assert_called_once()
             self.assertEqual(self.transition_status.call_args.args[-2:], ("processing", "completed"))
         self.list_fields.return_value = saved
-        self.load_extracted_pages.reset_mock()
+        self.load_analysis_source.reset_mock()
         self.save_fields.reset_mock()
         with patch.object(documents, "assign_pending_category") as assign, patch.object(intelligence, "analyze_pages") as classify:
             self.assertEqual(self.call()[0], 200)
             assign.assert_called_once_with(self.get_service_client.return_value, self.doc, saved)
             classify.assert_not_called()
-            self.load_extracted_pages.assert_not_called()
+            self.load_analysis_source.assert_not_called()
             self.save_fields.assert_not_called()
 
     def test_missing_text_and_input_limit(self):
         self.doc["processing_status"] = "uploaded"
         self.assertEqual(self.call()[0], 409)
         self.doc["processing_status"] = "completed"
-        self.load_extracted_pages.return_value = None
+        self.load_analysis_source.return_value = (None, None)
         self.assertEqual(self.call()[0], 409)
-        self.load_extracted_pages.return_value = [ExtractedPage(1, "x" * 1_000_001, "digital")]
+        self.load_analysis_source.return_value = ([ExtractedPage(1, "x" * 1_000_001, "digital")], None)
         self.assertEqual(self.call()[0], 413)
         self.transition_status.assert_not_called()
 

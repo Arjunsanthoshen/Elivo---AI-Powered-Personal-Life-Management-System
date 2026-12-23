@@ -1,5 +1,5 @@
 -- Atomic review transaction. Apply once in the Supabase SQL editor after audit.
--- No table or column changes. Invoker permissions and existing RLS apply.
+-- Requires document_vault_features.sql. Invoker permissions and existing RLS apply.
 create or replace function public.save_document_review(p_document_id uuid, p_plan jsonb)
 returns jsonb
 language plpgsql
@@ -25,6 +25,12 @@ declare
   prior_receipt text;
   full_receipt text;
   receipt_count integer;
+  deadline_decisions jsonb;
+  deadline_key text;
+  deadline_id uuid;
+  deadline_date date;
+  deadline_at timestamptz;
+  deadline_type text;
   uuid_pattern constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
   vault_categories constant text[] := array['Personal','Finance','Health','Insurance','Education','Other','Uncategorised'];
   personal_columns constant text[] := array['full_name','date_of_birth','phone','address_line','city','state','postal_code','country'];
@@ -37,9 +43,9 @@ declare
     'certificate_number','degree_certificate_number','diploma_certificate_number','provisional_certificate_number',
     'transfer_certificate_number','marksheet_number','transcript_number','grade_card_number','birth_certificate_number',
     'bank_certificate_number','customer_id','vehicle_registration_number'];
-  plan_keys constant text[] := array['expected','profile_patch','item_changes','field_changes','title','category','receipt_id','receipt'];
+  plan_keys constant text[] := array['expected','profile_patch','item_changes','field_changes','title','category','receipt_id','receipt','reminder_changes'];
   expected_keys constant text[] := array['document','fields','profile','items','education'];
-  doc_keys constant text[] := array['title','document_type','processing_status','family_profile_id','storage_path'];
+  doc_keys constant text[] := array['title','document_type','processing_status','family_profile_id','storage_path','reviewed_deadlines'];
   item_keys constant text[] := array['id','owner_user_id','category','label','value','organization','is_verified','source_document_id'];
   field_keys constant text[] := array['id','normalized_value','review_status'];
 begin
@@ -54,6 +60,7 @@ begin
     or jsonb_typeof(p_plan->'profile_patch') is distinct from 'object'
     or jsonb_typeof(p_plan->'item_changes') is distinct from 'array'
     or jsonb_typeof(p_plan->'field_changes') is distinct from 'array'
+    or jsonb_typeof(p_plan->'reminder_changes') is distinct from 'array'
     or coalesce(jsonb_typeof(p_plan->'title'), '') not in ('string','null')
     or coalesce(jsonb_typeof(p_plan->'category'), '') not in ('string','null')
     or jsonb_typeof(p_plan->'receipt_id') is distinct from 'string'
@@ -89,7 +96,7 @@ begin
   full_receipt := (p_plan->>'receipt') || ':' || encode(sha256(convert_to(p_plan::text, 'UTF8')), 'hex');
 
   -- Validate the shape of every requested write, even on an idempotent retry.
-  if jsonb_array_length(p_plan->'field_changes') > 10000 or jsonb_array_length(p_plan->'item_changes') > 20000 then
+  if jsonb_array_length(p_plan->'reminder_changes') > 1000 or jsonb_array_length(p_plan->'field_changes') > 10000 or jsonb_array_length(p_plan->'item_changes') > 20000 then
     raise exception 'Too many review changes' using errcode = '22023';
   end if;
   if exists (select 1 from jsonb_each(patch) p where jsonb_typeof(p.value) is distinct from 'string'
@@ -142,6 +149,35 @@ begin
     raise exception 'Duplicate trusted item change' using errcode = '22023';
   end if;
 
+  for change in select value from jsonb_array_elements(p_plan->'reminder_changes') loop
+    if jsonb_typeof(change) is distinct from 'object'
+      or not (change ?& array['id','key','field_id','title','date','raw_date','action'])
+      or (change - array['id','key','field_id','title','date','raw_date','action','scheduled_at']) <> '{}'::jsonb
+      or jsonb_typeof(change->'id') is distinct from 'string' or (change->>'id') !~ uuid_pattern
+      or jsonb_typeof(change->'field_id') is distinct from 'string' or (change->>'field_id') !~ uuid_pattern
+      or jsonb_typeof(change->'key') is distinct from 'string' or length(change->>'key') > 500
+      or jsonb_typeof(change->'raw_date') is distinct from 'string'
+      or jsonb_typeof(change->'title') is distinct from 'string' or length(change->>'title') > 300 or (change->>'title') ~ '^[[:space:]]*$'
+      or jsonb_typeof(change->'action') is distinct from 'string' or change->>'action' not in ('accept','remove')
+      or (change->>'action' = 'accept' and (jsonb_typeof(change->'date') is distinct from 'string' or change->>'date' !~ '^\d{4}-\d{2}-\d{2}$'))
+      or (change->>'action' = 'remove' and jsonb_typeof(change->'date') is distinct from 'null')
+      or (change ? 'scheduled_at' and coalesce(jsonb_typeof(change->'scheduled_at'), '') not in ('string','null'))
+      or (change->>'scheduled_at' is not null and (
+        change->>'action' <> 'accept'
+        or change->>'scheduled_at' !~ '^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:00(?:[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00|Z)$'
+        or left(change->>'scheduled_at',10) is distinct from change->>'date')) then
+      raise exception 'Invalid reminder change' using errcode = '22023';
+    end if;
+    if change->>'action' = 'accept' then
+      deadline_date := (change->>'date')::date;
+      if change->>'scheduled_at' is not null then deadline_at := (change->>'scheduled_at')::timestamptz; end if;
+    end if;
+  end loop;
+  if exists (select 1 from jsonb_array_elements(p_plan->'reminder_changes') r group by r->>'key' having count(*) > 1)
+    or exists (select 1 from jsonb_array_elements(p_plan->'reminder_changes') r group by r->>'id' having count(*) > 1) then
+    raise exception 'Duplicate reminder change' using errcode = '22023';
+  end if;
+
   -- Serialize review batches for the same owner including different documents.
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(actor::text, 0));
   select * into doc from public.documents where id = p_document_id and owner_user_id = actor for update;
@@ -177,7 +213,7 @@ begin
   end if;
   -- Compare exact projections. Containment permits an empty/subset snapshot.
   actual := jsonb_build_object('title',doc.title,'document_type',doc.document_type,'processing_status',doc.processing_status,
-    'family_profile_id',doc.family_profile_id,'storage_path',doc.storage_path);
+    'family_profile_id',doc.family_profile_id,'storage_path',doc.storage_path,'reviewed_deadlines',doc.reviewed_deadlines);
   if doc.processing_status is distinct from 'completed' or actual is distinct from (expected->'document') then
     raise exception 'Document changed' using errcode = '40001';
   end if;
@@ -243,6 +279,60 @@ begin
       raise exception 'Invalid historical item source' using errcode = '22023';
     end if;
   end loop;
+
+  deadline_decisions := doc.reviewed_deadlines;
+  for change in select value from jsonb_array_elements(p_plan->'reminder_changes') loop
+    deadline_key := change->>'key';
+    deadline_id := left(encode(sha256(convert_to('elivo:deadline:' || doc.id::text || ':' || deadline_key, 'UTF8')), 'hex'), 32)::uuid;
+    if deadline_id is distinct from (change->>'id')::uuid or deadline_decisions ? deadline_key
+      or not exists (select 1 from public.document_fields f where f.id=(change->>'field_id')::uuid
+        and f.document_id=doc.id and f.owner_user_id=actor and f.review_status <> 'dismissed'
+        and f.field_name in ('expiry_date','non_transport_valid_until','transport_valid_until','due_date','deadline','renewal_date','journey_date','appointment_date','joining_date','effective_date','end_date','exam_date','event_date')
+        and f.field_value = change->>'raw_date'
+        and deadline_key = f.field_name || ':' || f.field_value) then
+      raise exception 'Invalid reminder source or changed decision' using errcode = '40001';
+    end if;
+    if change->>'action' = 'accept' then
+      deadline_date := (change->>'date')::date;
+      if change->>'scheduled_at' is not null then
+        deadline_at := (change->>'scheduled_at')::timestamptz;
+        if deadline_at <= clock_timestamp() then raise exception 'Reminder time has passed' using errcode = '22023'; end if;
+      else
+        if deadline_date < (clock_timestamp() at time zone 'UTC')::date then raise exception 'Reminder date has passed' using errcode = '22023'; end if;
+        deadline_at := deadline_date::timestamp at time zone 'UTC';
+        -- A future local day can already be today's UTC date. Preserve the
+        -- due date without scheduling an instant that has already elapsed.
+        if deadline_at <= clock_timestamp() then deadline_at := null; end if;
+      end if;
+      select case field_name
+        when 'journey_date' then 'journey'
+        when 'due_date' then 'payment'
+        when 'renewal_date' then 'renewal'
+        when 'deadline' then 'deadline'
+        when 'appointment_date' then 'appointment'
+        when 'joining_date' then 'custom'
+        when 'effective_date' then 'custom'
+        when 'end_date' then 'deadline'
+        when 'exam_date' then 'custom'
+        when 'event_date' then 'custom'
+        else 'expiry' end
+        into deadline_type from public.document_fields where id=(change->>'field_id')::uuid and document_id=doc.id and owner_user_id=actor;
+      if deadline_type is null then raise exception 'Invalid reminder source' using errcode = '40001'; end if;
+      if not exists (select 1 from public.reminders r where r.owner_user_id=actor
+        and r.family_profile_id is not distinct from doc.family_profile_id
+        and r.due_date=deadline_date
+        and lower(regexp_replace(btrim(r.title), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(change->>'title'), '\s+', ' ', 'g'))) then
+        insert into public.reminders(id,owner_user_id,family_profile_id,source_document_id,title,due_date,reminder_at,description,status,reminder_type,user_confirmed)
+          values(deadline_id,actor,doc.family_profile_id,doc.id,change->>'title',deadline_date,deadline_at,null,'active',deadline_type,true)
+          on conflict do nothing;
+      end if;
+    end if;
+    deadline_decisions := jsonb_set(deadline_decisions, array[deadline_key], to_jsonb(change->>'action'), true);
+  end loop;
+  if deadline_decisions is distinct from doc.reviewed_deadlines then
+    update public.documents set reviewed_deadlines=deadline_decisions where id=doc.id and owner_user_id=actor;
+    if not found then raise exception 'Document changed' using errcode = '40001'; end if;
+  end if;
 
   if patch <> '{}'::jsonb then
     if doc.family_profile_id is null then

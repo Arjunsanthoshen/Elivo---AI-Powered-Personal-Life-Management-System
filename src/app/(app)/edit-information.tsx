@@ -6,6 +6,7 @@ import { Dialog } from '@/components/dashboard/controls';
 import { ModuleScreen } from '@/components/module-screen';
 import { groups, validate, type Field } from '@/components/profile/fields';
 import { useProfile } from '@/components/profile/provider';
+import { PREDEFINED_SINGLETON_SET, type PredefinedSingletonField } from '@/components/profile/reconciliation';
 import { type EducationValues, type ProfilePatch } from '@/components/profile/service';
 import { DetectedReview } from '@/components/profile/detected-review';
 import { FieldInput, ProfileHeading, ProfileStatus } from '@/components/profile/ui';
@@ -13,10 +14,13 @@ import { ThemedText } from '@/components/themed-text';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { formatDisplayDate, parseDisplayDate } from '@/lib/date';
 
+const isEditGroup = (group?: string): group is keyof typeof groups =>
+  group === 'personal' || group === 'identity' || group === 'contact' || group === 'education';
+
 export default function EditInformation() {
   const { group, itemId } = useLocalSearchParams<{ group?: string; itemId?: string }>();
-  const { profile, education, retry } = useProfile();
-  if (group !== 'personal' && group !== 'contact' && group !== 'education') return <DetectedReview />;
+  const { profile, education, singletons, retry } = useProfile();
+  if (!isEditGroup(group)) return <DetectedReview />;
   const resource = group === 'education' ? education : profile;
   if (!resource.data) return (
     <ModuleScreen>
@@ -31,9 +35,11 @@ export default function EditInformation() {
       <ThemedText themeColor="error">This education entry is unavailable.</ThemedText>
     </ModuleScreen>
   );
-  const initial = group === 'education'
+  const initial: Partial<Record<Field, string>> = group === 'education'
     ? { degree: entry?.value ?? '', institution: entry?.organization ?? '', graduationDate: formatDisplayDate(entry?.end_date, entry?.end_date ?? '') }
-    : { ...profile.data!, birthDate: formatDisplayDate(profile.data!.birthDate, profile.data!.birthDate) };
+    : group === 'identity'
+      ? { ...singletons }
+      : { ...profile.data!, ...singletons, birthDate: formatDisplayDate(profile.data!.birthDate, profile.data!.birthDate) };
   return <Editor key={`${group}:${itemId ?? ''}`} group={group} initial={initial} itemId={itemId} />;
 }
 
@@ -42,7 +48,7 @@ function Editor({ group, initial, itemId }: {
   initial: Partial<Record<Field, string>>;
   itemId?: string;
 }) {
-  const { email, save, saveEducation, saving } = useProfile();
+  const { email, save, saveEducation, saveSingletons, saving } = useProfile();
   const card = useCardStyle();
   const fields: readonly Field[] = groups[group];
   const [draft, setDraft] = useState<Partial<Record<Field, string>>>({});
@@ -63,11 +69,28 @@ function Editor({ group, initial, itemId }: {
       }
       return trimmed;
     };
-    const changes = Object.fromEntries(fields.filter((field) => field in draft && value(field) !== initial[field])
-      .map((field) => [field, serialize(field, value(field))]));
-    const ok = group === 'education'
-      ? await saveEducation({ degree: value('degree'), institution: value('institution'), graduationDate: serialize('graduationDate', value('graduationDate')) } satisfies EducationValues, itemId)
-      : await save(changes as ProfilePatch);
+    if (group === 'education') {
+      const ok = await saveEducation({
+        degree: value('degree'),
+        institution: value('institution'),
+        graduationDate: serialize('graduationDate', value('graduationDate')),
+      } satisfies EducationValues, itemId);
+      setStatus(ok ? 'saved' : 'error');
+      return;
+    }
+    const changed = fields.filter((field) => field in draft && value(field).trim() !== (initial[field] ?? '').trim());
+    const columnPatch: ProfilePatch = {};
+    const singletonPatch: Partial<Record<PredefinedSingletonField, string>> = {};
+    for (const field of changed) {
+      if (PREDEFINED_SINGLETON_SET.has(field)) {
+        singletonPatch[field as PredefinedSingletonField] = serialize(field, value(field));
+      } else {
+        columnPatch[field as keyof ProfilePatch] = serialize(field, value(field));
+      }
+    }
+    let ok = true;
+    if (Object.keys(columnPatch).length) ok = await save(columnPatch);
+    if (ok && Object.keys(singletonPatch).length) ok = await saveSingletons(singletonPatch);
     setStatus(ok ? 'saved' : 'error');
   }
   const disabled = saving || status === 'saved';

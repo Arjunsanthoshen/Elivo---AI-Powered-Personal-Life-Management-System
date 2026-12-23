@@ -11,6 +11,16 @@ import { labels, type Field } from './fields';
 
 const symbols = {
   name: ['person', 'person'],
+  gender: ['person.2', 'person'],
+  blood_group: ['drop', 'water_drop'],
+  nationality: ['globe', 'public'],
+  place_of_birth: ['mappin.and.ellipse', 'location_on'],
+  aadhaar_number: ['person.text.rectangle', 'badge'],
+  pan_number: ['creditcard', 'badge'],
+  driving_licence_number: ['car', 'badge'],
+  passport_number: ['doc.text', 'badge'],
+  voter_id_number: ['person.text.rectangle', 'badge'],
+  residence_permit_number: ['person.text.rectangle', 'badge'],
   city: ['mappin.and.ellipse', 'location_on'],
   degree: ['graduationcap', 'school'],
   phone: ['phone', 'call'],
@@ -170,7 +180,13 @@ export function FieldInput({
         }}>
         <TextInput
           accessibilityLabel={labels[field]}
-          placeholder={field === 'birthDate' || field === 'graduationDate' ? 'DD-MM-YYYY' : undefined}
+          placeholder={
+            field === 'birthDate' || field === 'graduationDate' ? 'DD-MM-YYYY'
+              : field === 'blood_group' ? 'e.g. O+'
+              : field === 'gender' ? 'Male, Female, or Other'
+              : field === 'pan_number' ? 'e.g. ABCDE1234F'
+              : undefined
+          }
           placeholderTextColor={theme.placeholder}
           value={value}
           editable={editable}

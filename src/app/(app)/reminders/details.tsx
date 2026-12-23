@@ -2,11 +2,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Keyboard, Pressable, TextInput, View } from 'react-native';
 import { Button } from '@/components/button';
+import { Dialog } from '@/components/dashboard/controls';
 import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { useVault } from '@/components/documents/vault';
 import { Icon, ModuleScreen, styles } from '@/components/module-screen';
 import { Calendar } from '@/components/reminders/calendar';
-import { formatDate, newReminder, timings, today, type Reminder } from '@/components/reminders/data';
+import { formatDate, newReminder, reminderClock, timings, today, type Reminder } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
 import { openFile, Options, Row } from '@/components/reminders/ui';
 import { ThemedText } from '@/components/themed-text';
@@ -17,7 +18,7 @@ import { useAppearance, useTheme } from '@/hooks/use-theme';
 type Selector = 'date' | 'timing' | 'document';
 export default function ReminderDetails() {
   const { id, review } = useLocalSearchParams<{ id?: string; review?: string }>();
-  const { items, deadlines, save } = useReminders();
+  const { items, deadlines, save, remove } = useReminders();
   const existing = items.find((item) => item.id === id);
   const deadline = deadlines.find((item) => item.id === id);
   const [draft, setDraft] = useState(() => existing ?? deadline ?? newReminder(today()));
@@ -36,12 +37,33 @@ export default function ReminderDetails() {
     setDraft({ ...draft, ...change });
     setSelector(null);
   }
-  function submit() {
-    if (!valid) return;
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [saveError, setSaveError] = useState<string>();
+  const [deleteError, setDeleteError] = useState<string>();
+  async function submit() {
+    if (!valid || saving || deleting) return;
     Keyboard.dismiss();
-    save({ ...draft, reviewed: review === '1' || draft.reviewed });
+    setSaving(true); setSaveError(undefined);
+    try { await save({ ...draft, reviewed: review === '1' || draft.reviewed }); }
+    catch (err) { setSaveError(err instanceof Error ? err.message : 'Could not save reminder. Try again.'); return; }
+    finally { setSaving(false); }
     if (review === '1' && router.canGoBack()) router.back();
     else router.dismissTo('/reminders');
+  }
+  async function confirmRemove() {
+    if (!existing || deleting || saving) return;
+    setDeleting(true); setDeleteError(undefined);
+    try {
+      await remove(existing);
+      setConfirmDelete(false);
+      router.dismissTo('/reminders');
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Could not delete reminder. Try again.');
+    } finally {
+      setDeleting(false);
+    }
   }
   const inputProps = {
     keyboardAppearance: scheme,
@@ -52,7 +74,8 @@ export default function ReminderDetails() {
   return (
     <ModuleScreen
       hero="details"
-      footer={<Button label="Save Reminder" onPress={submit} disabled={!valid} />}>
+      footer={<Button label={saving ? 'Saving…' : 'Save Reminder'} onPress={() => void submit()} disabled={!valid || saving || deleting} />}>
+      {saveError && <ThemedText accessibilityRole="alert" themeColor="error">{saveError}</ThemedText>}
       {review === '1' && deadline && (
         <ThemedText themeColor="textSecondary" style={Typography.caption}>
           {files.find(item => item.id === deadline.document)?.name ?? 'Linked document unavailable'} • Detected date: {formatDate(deadline.due)}
@@ -74,7 +97,7 @@ export default function ReminderDetails() {
           />
         </Row>
         <Row icon="date" label="Due Date" expanded={selector === 'date'} onPress={() => toggle('date')}>
-          <ThemedText style={styles.label}>{formatDate(draft.due)}</ThemedText>
+          <ThemedText style={styles.label}>{formatDate(draft.due)}{reminderClock(draft) ? ` · ${reminderClock(draft)}` : ''}</ThemedText>
         </Row>
         {selector === 'date' && <Calendar value={draft.due} select={(due) => select({ due })} />}
         <Row icon="file" label="Linked Document">
@@ -96,7 +119,7 @@ export default function ReminderDetails() {
                 <Icon name="open" size={18} color="accent" />
               </Pressable>
             )}
-            <Pressable
+            {!draft.persisted && <Pressable
               accessibilityRole="button"
               accessibilityLabel="Choose linked document"
               accessibilityState={{ expanded: selector === 'document' }}
@@ -109,7 +132,8 @@ export default function ReminderDetails() {
                   Link a document
                 </ThemedText>
               )}
-            </Pressable>
+            </Pressable>}
+            {draft.persisted && !file && <ThemedText themeColor="textSecondary">Linked document unavailable</ThemedText>}
           </View>
         </Row>
         {selector === 'document' && (
@@ -159,27 +183,48 @@ export default function ReminderDetails() {
         </Row>
       </View>
       {existing && (
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: draft.completed }}
-          onPress={() => select({ completed: !draft.completed })}
-          style={[styles.row, { minHeight: 44 }]}>
-          <View
-            style={[
-              styles.center,
-              {
-                width: 24,
-                height: 24,
-                borderWidth: 1.5,
-                borderColor: theme.accent,
-                borderRadius: 7,
-                backgroundColor: draft.completed ? theme.button : theme.card,
-              },
-            ]}>
-            {draft.completed && <Icon name="check" size={18} color="onButton" />}
-          </View>
-          <ThemedText type="smallBold">Mark as completed</ThemedText>
-        </Pressable>
+        <>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: draft.completed }}
+            disabled={saving || deleting}
+            onPress={() => select({ completed: !draft.completed })}
+            style={[styles.row, { minHeight: 44 }]}>
+            <View
+              style={[
+                styles.center,
+                {
+                  width: 24,
+                  height: 24,
+                  borderWidth: 1.5,
+                  borderColor: theme.accent,
+                  borderRadius: 7,
+                  backgroundColor: draft.completed ? theme.button : theme.card,
+                },
+              ]}>
+              {draft.completed && <Icon name="check" size={18} color="onButton" />}
+            </View>
+            <ThemedText type="smallBold">Mark as completed</ThemedText>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Delete Reminder"
+            disabled={saving || deleting}
+            onPress={() => { setDeleteError(undefined); setConfirmDelete(true); }}
+            style={[styles.center, { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: theme.error }]}>
+            <ThemedText type="smallBold" themeColor="error">Delete Reminder</ThemedText>
+          </Pressable>
+        </>
+      )}
+      {confirmDelete && existing && (
+        <Dialog
+          title="Delete Reminder?"
+          cancel="Cancel"
+          close={() => { if (!deleting) setConfirmDelete(false); }}>
+          <ThemedText>Delete “{existing.title}”? This cannot be undone.</ThemedText>
+          {deleteError && <ThemedText themeColor="error" accessibilityRole="alert">{deleteError}</ThemedText>}
+          <Button label={deleting ? 'Deleting…' : 'Confirm Deletion'} disabled={deleting} onPress={() => void confirmRemove()} />
+        </Dialog>
       )}
       <ThemedText themeColor="textSecondary" style={Typography.caption}>
         Reminders are available for this session. Notifications are off.

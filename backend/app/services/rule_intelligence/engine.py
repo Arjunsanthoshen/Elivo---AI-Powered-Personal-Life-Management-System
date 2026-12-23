@@ -2,13 +2,14 @@
 from collections import defaultdict
 from dataclasses import replace
 from difflib import SequenceMatcher
-from datetime import date
+from datetime import date, timedelta
 import re
 
 from app.services.text_extraction import ExtractedPage, extract_pages
 from .catalog import DOCUMENT_RULES, FIELD_RULES, LAB_ALIASES, DocumentRule, FieldRule
 from .models import Analysis, Classification, Conflict, Field, Source
-from .normalization import clean, money_parts, normalize
+from .normalization import clean, money_parts, normalize, location_key
+from .deadlines import DEADLINE_LABELS, DATE_PATTERN, TIME_PATTERN, EVENT_CONTEXT, HISTORICAL_CONTEXT
 
 MAX_TEXT_CHARS = 1_000_000
 MIN_CLASS_SCORE = 5
@@ -115,8 +116,21 @@ def classification_confidence(winner: str, ranked: list[str], scores: dict[str, 
     return confidence
 
 
-def classify(pages: list[ExtractedPage], rules: tuple[DocumentRule, ...] = DOCUMENT_RULES) -> Classification:
+def classify(pages: list[ExtractedPage], rules: tuple[DocumentRule, ...] = DOCUMENT_RULES,
+             filename: str | None = None) -> Classification:
     scores, citations, headings = score_rules(pages, rules)
+    if filename:
+        stem = re.sub(r"\.(?:pdf|png|jpe?g|webp|heic|heif)$", "", re.split(r"[/\\]", filename)[-1], flags=re.I)
+        stem = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem)
+        stem = re.sub(r"[_\-.]+", " ", stem)
+        stem = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", stem)
+        # Filename evidence can strengthen a type already supported by page
+        # content. Explicit document headings retain their existing priority.
+        for rule in rules:
+            if rule.name in scores and any(indicator.heading and
+                    re.search(rf"(?<!\w)(?:{indicator.pattern})(?!\w)", stem, re.I)
+                    for indicator in rule.indicators):
+                scores[rule.name] += 3
     parents = {rule.name for rule in rules if not rule.parent}
     parent_scores = {name: score for name, score in scores.items() if name in parents}
     parent_sources = {name: citations[name] for name in parent_scores}
@@ -176,7 +190,7 @@ class Extractor:
             scopes.append(self.subtype)
         for scope in scopes:
             for rule in rules:
-                if (scope is None and not rule.types) or (scope is not None and scope in rule.types):
+                if (scope is None and not rule.types and self.classification != "travel_ticket") or (scope is not None and scope in rule.types):
                     self.aliases.update({alias_key(alias): rule for alias in rule.aliases})
         # Even inactive labels bound values, so a vendor address cannot absorb
         # a bank account label or a subsequently unsupported field.
@@ -269,6 +283,8 @@ class Extractor:
                 self.candidates.append(Field("currency", token.group(), code, round(confidence - 0.02, 2), citation))
 
     def boundary(self, line: str) -> bool:
+        if self.classification == "travel_ticket" and normalize("time", line.strip()):
+            return False
         return bool(self.explicit.search(line) or self.prefix.match(line.strip()) or SECTION.fullmatch(line.strip())
                     or self.heading.fullmatch(line.strip())
                     or re.match(r"^.{1,40}[:：=]", line.strip()) or re.fullmatch(r"[-_=*\s]+", line))
@@ -282,7 +298,14 @@ class Extractor:
         labels = [self.lookup(cell.rstrip(":"))[0] for cell in cells]
         if all(labels) and index + 1 < len(lines):
             values = [cell.strip() for cell in COLUMNS.split(lines[index + 1].strip()) if cell.strip()]
-            if len(values) == len(cells) and not self.boundary(lines[index + 1]):
+            # A clock in the value row contains a colon, which would normally
+            # be classified as a label boundary. Only bypass that heuristic for
+            # a fully validated ticket row with an explicit time column.
+            ticket_values = (self.classification == "travel_ticket" and len(values) == len(cells)
+                             and any(rule.kind == "time" for rule in labels)
+                             and all(normalize(rule.kind, value) is not None for rule, value in zip(labels, values))
+                             and not self.explicit.search(lines[index + 1]))
+            if len(values) == len(cells) and (not self.boundary(lines[index + 1]) or ticket_values):
                 evidence = "\n".join(lines[index:index + 2])
                 for rule, value in zip(labels, values):
                     if rule:
@@ -379,7 +402,8 @@ class Extractor:
             headings = heading_candidates(first_prefix)
             if matches and (not first_prefix.strip() or
                             (re.search(r"(?: {2,}|\t|\|)\s*$", first_prefix) and
-                             any(self.heading.fullmatch(candidate) for candidate in (*headings, *corrected_headings(headings, page.method))))):
+                             (any(self.heading.fullmatch(candidate) for candidate in (*headings, *corrected_headings(headings, page.method)))
+                              or (self.classification == "travel_ticket" and len(first_prefix.strip()) <= 40 and not re.search(r"[:=]", first_prefix))))):
                 for position, match in enumerate(matches):
                     rule, _ = self.lookup(match["label"])
                     if not rule:
@@ -436,7 +460,148 @@ class Extractor:
             end += 1
         return "\n".join(lines[start + 1:end]).strip(), end
 
+    def deadline_context(self, page: ExtractedPage) -> None:
+        """Recover action dates and clocks from labels or nearby event text."""
+        lines = page.text.splitlines()
+        date_time = re.compile(rf"(?<![\w/])(?P<day>{DATE_PATTERN})(?![\w/])\s*(?:[,|]|\bat\b)?\s*(?P<clock>{TIME_PATTERN})?", re.I)
+        fallback = []
+
+        def adjacent_clock(index):
+            if index + 1 >= len(lines):
+                return None, None
+            following = lines[index + 1]
+            clock = re.fullmatch(rf"\s*(?:(?:time|event time|appointment time|start time|scheduled time)\s*[:：-]\s*)?({TIME_PATTERN})\s*", following, re.I)
+            return (clock[1], following) if clock else (None, None)
+
+        for index, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped or re.search(HISTORICAL_CONTEXT, stripped, re.I):
+                continue
+            matches = list(date_time.finditer(stripped))
+            if len(matches) != 1:
+                continue
+            match = matches[0]
+            before, after = stripped[:match.start()].strip(" :：-–"), stripped[match.end():].strip()
+            # Reuse the active field aliases. Dates and times printed together
+            # are grounded in the same label and can be saved independently.
+            rule, _ = self.lookup(before)
+            if rule and rule.name in DEADLINE_LABELS:
+                clock, clock_line = (match["clock"], line) if match["clock"] else adjacent_clock(index)
+                if match["clock"]:
+                    self.add(rule, match["day"], page, line, 0.94)
+                if clock:
+                    time_name = "departure_time" if rule.name == "journey_date" else "event_time"
+                    qualifier = None if rule.name == "journey_date" else rule.name
+                    self.add(FieldRule(time_name, (), "time"), clock, page, clock_line, 0.92, qualifier=qualifier)
+                context = re.search(EVENT_CONTEXT, before, re.I)
+                if rule.name == "event_date" and context:
+                    self.add(FieldRule("event_context", ()), context[0], page, line, 0.83)
+                continue
+            if self.classification not in {"other", "personal_document"}:
+                continue
+            # Never reinterpret an inactive or historical printed label as an
+            # event. Plain "Date" is allowed only for an otherwise unknown layout.
+            if before and before.casefold() != "date" and alias_key(before) in self.all_keys:
+                continue
+            context = re.search(EVENT_CONTEXT, before, re.I)
+            if not context and (not before or before.casefold() == "date"):
+                previous = next((text.strip() for text in reversed(lines[max(0, index - 2):index]) if text.strip()), "")
+                if not re.search(HISTORICAL_CONTEXT, previous, re.I):
+                    context = re.search(EVENT_CONTEXT, previous, re.I)
+                    context_line = previous
+                else:
+                    continue
+            else:
+                context_line = line
+            standalone = not before or before.casefold() == "date"
+            if after and not context:
+                continue
+            if context or standalone:
+                # An isolated date is only used if the page contains no other
+                # actionable date of higher quality (see below).
+                fallback.append((match, line, context, context_line if context else line, index))
+        explicit = [f for f in self.candidates if f.field_name in DEADLINE_LABELS and f.sources[0].page_number == page.page_number]
+        if explicit:
+            known = {f.normalized_value for f in explicit}
+        else:
+            known = set()
+        # Avoid duplicate generic proposals and never pick one of several
+        # unrelated unlabeled dates.
+        earliest = (date.today() - timedelta(days=1)).isoformat()
+        fallback = [item for item in fallback
+                    if (value := normalize("date", item[0]["day"])) and value.value and value.value >= earliest]
+        contextual = [item for item in fallback if item[2]]
+        candidates = contextual or (fallback if not explicit and len(fallback) == 1 else [])
+        for match, line, context, context_line, index in candidates:
+            normalized = normalize("date", match["day"])
+            if normalized is None or normalized.value is None or normalized.value in known:
+                continue
+            self.add(FieldRule("event_date", (), "date"), match["day"], page, line, 0.84 if context else 0.70)
+            clock, clock_line = (match["clock"], line) if match["clock"] else adjacent_clock(index)
+            if clock:
+                self.add(FieldRule("event_time", (), "time"), clock, page, clock_line, 0.83, qualifier="event_date")
+            if context:
+                self.add(FieldRule("event_context", ()), context[0], page, context_line, 0.83)
+
     def contextual(self, page: ExtractedPage) -> None:
+        self.deadline_context(page)
+        if self.classification == "travel_ticket":
+            # Printed itineraries often put the departure date and time in one
+            # cell, or pair boarding point with a clock time on the same line.
+            for line in page.text.splitlines():
+                stripped = line.strip()
+                match = re.fullmatch(
+                    rf"\s*(?:departure(?: date(?:\s*[/&]\s*time)?)?|depart|date of journey|doj|journey date(?:\s*[/&]\s*time)?|travel date(?:\s*[/&]\s*time)?|boarding date(?:\s*[/&]\s*time)?)\s*[:：-]\s*({DATE_PATTERN})\s*(?:[,|]|\bat\b)?\s*({TIME_PATTERN})\s*",
+                    stripped, re.I,
+                )
+                if match:
+                    self.add(FieldRule("journey_date", (), "date"), match[1], page, line, 0.94)
+                    self.add(FieldRule("departure_time", (), "time"), match[2], page, line, 0.94)
+                    continue
+                boarding_match = re.fullmatch(
+                    rf"\s*(?:boarding(?: point| at| location| stop| place)?|pick[- ]?up(?: point| location)?)\s*[:：-]\s*(.+?)\s*(?:,|[-–—]|@|\bat\b|\()\s*({TIME_PATTERN})\)?\s*",
+                    stripped, re.I,
+                )
+                if boarding_match and location_key(boarding_match[1]):
+                    # Remove the combined "<place>, <time>" candidate from the same line so
+                    # resolve() does not treat the cleaned place name as a conflicting value.
+                    self.candidates = [c for c in self.candidates if not (
+                        c.field_name == "boarding_point"
+                        and any(s.page_number == page.page_number and s.evidence == line for s in c.sources)
+                    )]
+                    self.add(FieldRule("boarding_point", (), "location"), boarding_match[1].strip(" ,(-–—"), page, line, 0.92)
+                    self.add(FieldRule("boarding_time", (), "time"), boarding_match[2], page, line, 0.92)
+                    continue
+                if not any(c.field_name == "journey_date" for c in self.candidates):
+                    generic_date = re.fullmatch(rf"\s*date\s*[:：-]\s*({DATE_PATTERN})(?:\s*(?:[,|]|\bat\b)?\s*({TIME_PATTERN}))?\s*", stripped, re.I)
+                    if generic_date:
+                        self.add(FieldRule("journey_date", (), "date"), generic_date[1], page, line, 0.86)
+                        if generic_date[2]:
+                            self.add(FieldRule("departure_time", (), "time"), generic_date[2], page, line, 0.86)
+                        continue
+                if not any(c.field_name == "departure_time" for c in self.candidates):
+                    generic_time = re.fullmatch(rf"\s*time\s*[:：-]\s*({TIME_PATTERN})\s*", stripped, re.I)
+                    if generic_time:
+                        self.add(FieldRule("departure_time", (), "time"), generic_time[1], page, line, 0.86)
+                        continue
+            if not (any(c.field_name == "journey_origin" for c in self.candidates)
+                    and any(c.field_name == "destination" for c in self.candidates)):
+                for line in page.text.splitlines():
+                    stripped = line.strip()
+                    route_prefix = re.match(r"^(?:route|journey|trip|sector)\s*[:：-]\s*(.+)$", stripped, re.I)
+                    candidate = route_prefix[1].strip() if route_prefix else stripped
+                    route_match = re.fullmatch(
+                        r"([A-Za-z][A-Za-z .'-]{1,45}?)\s*(?:->|→|⇒|—|–|\s+-\s+|\s+to\s+)\s*([A-Za-z][A-Za-z .'-]{1,45}?)",
+                        candidate, re.I,
+                    )
+                    if route_match and location_key(route_match[1]) and location_key(route_match[2]):
+                        origin_val, dest_val = route_match[1].strip(), route_match[2].strip()
+                        if origin_val.casefold() != dest_val.casefold() and (route_prefix or not re.search(r"[:=]", stripped)):
+                            if not any(c.field_name == "journey_origin" for c in self.candidates):
+                                self.add(FieldRule("journey_origin", (), "location"), origin_val, page, line, 0.84)
+                            if not any(c.field_name == "destination" for c in self.candidates):
+                                self.add(FieldRule("destination", (), "location"), dest_val, page, line, 0.84)
+                            break
         if self.classification == "education_certificate":
             # Certificate prose varies, but this grammatical construction
             # explicitly identifies the award recipient and qualification.
@@ -444,6 +609,18 @@ class Extractor:
             for match in pattern.finditer(page.text):
                 self.add(FieldRule("full_name", (), "name"), match["name"], page, match[0], 0.82)
                 self.add(FieldRule("degree", ()), match["degree"], page, match[0], 0.80)
+            # Admit cards and hall tickets often place the college/university
+            # name as a standalone header line with no explicit label.
+            if not any(c.field_name == "institution" and any(s.page_number == page.page_number for s in c.sources) for c in self.candidates):
+                non_empty = [line for line in page.text.splitlines() if line.strip()][:6]
+                for line in non_empty:
+                    stripped = clean(line).strip(" |-–—")
+                    if (len(stripped) < 5 or len(stripped) > 100 or re.search(r"[:=;]", stripped)
+                            or not re.search(r"\b(?:university|college|institute|school|academy|polytechnic|vidyalaya|mahavidyalaya)\b", stripped, re.I)
+                            or re.search(r"\b(?:admit\s*card|hall\s*ticket|admission\s+ticket|exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|must|should|please|instructions|signature|carry|allowed|prohibited|page\s+\d+)\b", stripped, re.I)):
+                        continue
+                    self.add(FieldRule("institution", (), "text"), stripped, page, line, 0.80)
+                    break
         if self.subtype in {"aadhaar", "pan_card", "voter_id"}:
             # Only accept standalone fixed-format identifiers with a matching
             # subtype citation on the same page. Do not guess a number's role.
@@ -507,20 +684,30 @@ def resolve(candidates: list[Field]) -> tuple[tuple[Field, ...], tuple[Conflict,
 
 
 def analyze_pages(pages: list[ExtractedPage], *, document_rules: tuple[DocumentRule, ...] = DOCUMENT_RULES,
-                  field_rules: tuple[FieldRule, ...] = FIELD_RULES) -> Analysis:
+                  field_rules: tuple[FieldRule, ...] = FIELD_RULES, filename: str | None = None) -> Analysis:
     """Analyze local page text, including old extraction artifacts, without I/O."""
     if sum(len(page.text) for page in pages) > MAX_TEXT_CHARS:
         raise ValueError("Extracted text exceeds the local analysis limit.")
     if any(page.page_number < 1 for page in pages) or len({page.page_number for page in pages}) != len(pages):
         raise ValueError("Invalid or duplicate page references.")
-    classification = classify(pages, document_rules)
+    classification = classify(pages, document_rules, filename)
     extractor = Extractor(classification, field_rules, document_rules)
     for page in pages:
         extractor.extract_page(page)
+    if classification.document_type == "travel_ticket":
+        for target, fallback in (("booking_reference", "pnr_number"), ("boarding_point", "journey_origin"), ("destination", "dropping_point")):
+            if not any(candidate.field_name == target for candidate in extractor.candidates):
+                extractor.candidates = [replace(candidate, field_name=target) if candidate.field_name == fallback else candidate
+                                        for candidate in extractor.candidates]
     fields, conflicts = resolve(extractor.candidates)
+    if classification.document_type == "travel_ticket":
+        locations = {f.field_name: f for f in fields}
+        boarding, origin = locations.get("boarding_point"), locations.get("journey_origin")
+        if boarding and origin and location_key(boarding.normalized_value) == location_key(origin.normalized_value):
+            fields = tuple(f for f in fields if f.field_name != "journey_origin")
     return Analysis(classification, fields, conflicts)
 
 
-def analyze_file(file_bytes: bytes, mime_type: str) -> Analysis:
+def analyze_file(file_bytes: bytes, mime_type: str, *, filename: str | None = None) -> Analysis:
     """Convenience entry point using Elivo's existing PDF and OCR extraction."""
-    return analyze_pages(extract_pages(file_bytes, mime_type))
+    return analyze_pages(extract_pages(file_bytes, mime_type), filename=filename)

@@ -15,31 +15,56 @@ import { useVault } from '@/components/documents/vault';
 import { ProcessingCard } from '@/components/documents/processing-card';
 import { isProcessing } from '@/components/documents/processing';
 import { FormInput } from '@/components/form-input';
+import { useReminders } from '@/components/reminders/store';
 import { useProfile } from '@/components/profile/provider';
-import { loadDocumentReconciliation, saveDocumentReview, ReconciliationError, type ReconciliationProposal, type ReconciliationResult, type ReviewBatch, type ReviewChange } from '@/components/profile/reconciliation';
+import { loadDocumentReconciliation, saveDocumentReview, ReconciliationError, type ReconciliationProposal, type ReconciliationResult, type ReviewBatch, type ReviewChange, type ReminderDecision } from '@/components/profile/reconciliation';
 import { ThemedText } from '@/components/themed-text';
 import { Controls, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
-import { formatDisplayDate } from '@/lib/date';
+import { formatDisplayDate, parseDisplayDate, localDateTimeWithOffset, todayIsoLocal } from '@/lib/date';
 
 type Tab = 'needs_review' | 'matched';
-type Draft = { value?: string; removed?: boolean; replace?: boolean };
+type Draft = { title?: string; time?: string; hour?: string; minute?: string; value?: string; removed?: boolean; replace?: boolean };
+const EXPIRY_FIELDS = new Set(['expiry_date', 'non_transport_valid_until', 'transport_valid_until']);
 const classification = (name: string) => ['document_classification', 'document_parent_classification', 'document_subtype'].includes(name);
+const splitClock = (raw?: string): { hour: string; minute: string } => {
+  if (!raw) return { hour: '', minute: '' };
+  const match = /^(\d{1,2})[:.](\d{2})$/.exec(raw.trim());
+  return match ? { hour: match[1].padStart(2, '0'), minute: match[2] } : { hour: '', minute: '' };
+};
+const composeClock = (hour: string, minute: string): { time: string; valid: boolean } => {
+  const h = hour.trim();
+  const m = minute.trim();
+  if (!h && !m) return { time: '', valid: true };
+  if (!/^\d{1,2}$/.test(h) || !/^\d{1,2}$/.test(m)) return { time: `${h}:${m}`, valid: false };
+  const hh = Number(h);
+  const mm = Number(m);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return { time: `${h}:${m}`, valid: false };
+  return { time: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, valid: true };
+};
 const comparison = (field: string, value: string) => {
   const clean = value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
   if (field === 'phone') return clean.replace(/[+()\s-]/g, '');
   if (field.endsWith('_number') || field === 'postal_code') return clean.replace(/[\s-]/g, '');
   if (field.includes('address')) return clean.replace(/[,;.]/g, ' ').replace(/\s+/g, ' ').trim();
   if (field === 'email') return value.trim();
+  if (field === 'full_name' || field === 'first_name' || field === 'last_name') {
+    return clean
+      .replace(/^(?:mr|mrs|ms|miss|mx|dr|prof|shri|smt|kum|kumari|master|er|adv)\.?\s+(?=\S)/, '')
+      .replace(/[,.;]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   return clean;
 };
 
 export default function Review() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, autoSkip } = useLocalSearchParams<{ id: string; autoSkip?: string }>();
   const userId = useSession().session?.user.id ?? '';
   const { files, refresh, processing, startProcessing, checkProcessing } = useVault();
   const { reload: reloadProfile } = useProfile();
+  const { refresh: refreshReminders } = useReminders();
   const file = files.find(item => item.id === id);
   const processingState = processing[id];
   const [result, setResult] = useState<ReconciliationResult>();
@@ -57,6 +82,7 @@ export default function Review() {
   const lock = useRef(false);
   const generation = useRef(0);
   const pendingRequest = useRef<{ key: string; batch: ReviewBatch } | undefined>(undefined);
+  const autoNavigationPending = useRef(autoSkip === '1');
   const theme = useTheme();
   const card = useCardStyle();
   const analysisComplete = processingState?.stage === 'completed';
@@ -72,12 +98,16 @@ export default function Review() {
       if (current === generation.current) {
         if (!next.snapshot) throw new Error('Restart the backend to enable atomic document review.');
         setResult(next); setStale(false);
+        if (autoNavigationPending.current && !processingState?.error && next.needs_review === false && !next.reminder_proposals?.length) {
+          router.replace({ pathname: '/documents/viewer', params: { id } });
+        }
+        autoNavigationPending.current = false;
         setDrafts(previous => Object.fromEntries(Object.entries(previous).map(([id, draft]) => [id, { ...draft, replace: false }])));
       }
     } catch (e) {
       if (current === generation.current) setError(e instanceof Error ? e.message : 'Couldn’t retrieve document details. Try again.');
     } finally { if (current === generation.current) setLoading(false); }
-  }, [id, userId]);
+  }, [id, processingState?.error, userId]);
   useFocusEffect(useCallback(() => { if (id) checkProcessing(id); void refresh(); }, [checkProcessing, id, refresh]));
   // A completed processing run (including reprocessing) gets a fresh snapshot.
   useFocusEffect(useCallback(() => {
@@ -87,19 +117,27 @@ export default function Review() {
 
   const rawFields = result?.fields ?? [];
   const proposals = new Map(result?.suggestions.map(item => [item.id, item]));
+  const reminderExpiryFieldIds = new Set(
+    (result?.reminder_proposals ?? [])
+      .map(proposal => proposal.field_id)
+      .filter(fieldId => {
+        const source = rawFields.find(item => item.id === fieldId);
+        return source ? EXPIRY_FIELDS.has(source.field_name) && !proposals.has(fieldId) : false;
+      }),
+  );
   const fields = documentFieldsForReview(rawFields);
   const type = fields.find(field => classification(field.field_name));
   const otherFields = fields.filter(field => !classification(field.field_name));
   const routineIds = new Set(result?.routine_fields ?? []);
   const routine = otherFields.filter(field => routineIds.has(field.id));
-  const lowValue = otherFields.filter(field => !routineIds.has(field.id));
+  const lowValue = otherFields.filter(field => proposals.get(field.id)?.state !== 'matching' && (reminderExpiryFieldIds.has(field.id) || !routineIds.has(field.id) || (field.review_status === 'verified' && !proposals.has(field.id))));
   const removed = otherFields.filter(field => drafts[field.id]?.removed || (field.review_status === 'dismissed' && drafts[field.id]?.removed !== false));
   const isRemoved = (field: DocumentField) => removed.some(item => item.id === field.id);
-  const matched = routine.filter(field => !isRemoved(field) && proposals.get(field.id)?.state === 'matching');
-  const needsReview = routine.filter(field => !isRemoved(field) && proposals.get(field.id)?.state !== 'matching');
+  const matched = otherFields.filter(field => !isRemoved(field) && proposals.get(field.id)?.state === 'matching');
+  const needsReview = routine.filter(field => !isRemoved(field) && !reminderExpiryFieldIds.has(field.id) && proposals.get(field.id)?.state !== 'matching' && !(field.review_status === 'verified' && !proposals.has(field.id)));
   const displayedTitle = titleDraft ?? file?.title ?? '';
   const displayedCategory = categoryDraft ?? file?.category ?? '';
-  const suggestedTitle = suggestDocumentTitle(rawFields);
+  const suggestedTitle = suggestDocumentTitle(rawFields, file?.title);
   const valueFor = (field: DocumentField) => drafts[field.id]?.value ?? documentReviewInitialValue(field);
   function updateDraft(id: string, patch: Draft) {
     setDrafts(previous => ({ ...previous, [id]: { ...previous[id], ...patch } }));
@@ -125,6 +163,33 @@ export default function Review() {
     if (lock.current || editDisabled || !result?.snapshot || !userId || !id) return;
     const errors: Record<string, string> = {};
     const changes: ReviewChange[] = [];
+    const reminders: ReminderDecision[] = [];
+    for (const proposal of result.reminder_proposals ?? []) {
+      const draft = drafts[proposal.id];
+      if (draft?.removed) {
+        reminders.push({ id: proposal.id, action: 'remove' });
+        continue;
+      }
+      const title = (draft?.title ?? proposal.title).trim();
+      const date = parseDisplayDate(draft?.value ?? formatDisplayDate(proposal.date, proposal.raw_date));
+      const baseClock = splitClock(proposal.time ?? proposal.raw_time);
+      const clock = draft?.hour !== undefined || draft?.minute !== undefined
+        ? composeClock(draft?.hour ?? baseClock.hour, draft?.minute ?? baseClock.minute)
+        : (() => {
+            const raw = (draft?.time ?? proposal.time ?? proposal.raw_time ?? '').trim();
+            if (!raw) return { time: '', valid: true };
+            const parts = splitClock(raw);
+            return composeClock(parts.hour, parts.minute);
+          })();
+      const scheduled = date && clock.valid && clock.time ? localDateTimeWithOffset(date, clock.time) : undefined;
+      if (!title) errors[proposal.id] = 'Enter a reminder title.';
+      else if (!date) errors[proposal.id] = 'Enter a valid DD-MM-YYYY date or remove this reminder.';
+      else if ((proposal.raw_time !== undefined || clock.time) && (!clock.valid || !scheduled)) errors[proposal.id] = 'Enter a valid time (HH and mm)' + (proposal.raw_time !== undefined ? ' or remove this reminder.' : ' or leave it blank.');
+      else if (scheduled ? Date.parse(scheduled) <= Date.now() : date <= todayIsoLocal()) {
+        errors[proposal.id] = 'Choose a future date and time, or remove this reminder.';
+      } else reminders.push({ id: proposal.id, action: 'accept', date, ...(draft?.title !== undefined && { title }),
+        ...(scheduled && { scheduled_at: scheduled }) });
+    }
     for (const field of otherFields) {
       const draft = drafts[field.id];
       if (!routineIds.has(field.id) && !draft) continue;
@@ -146,14 +211,14 @@ export default function Review() {
       if (lowValue.some(field => errors[field.id])) setShowAllDetails(true);
       setActionError('Resolve the highlighted fields before saving.'); return;
     }
-    const body = { snapshot: result.snapshot, changes, ...(titleDraft !== undefined && { title: titleDraft.trim() }), ...(categoryDraft !== undefined && { category: categoryDraft }) };
+    const body = { snapshot: result.snapshot, changes, ...(result.reminder_proposals?.length && { reminders }), ...(titleDraft !== undefined && { title: titleDraft.trim() }), ...(categoryDraft !== undefined && { category: categoryDraft }) };
     const key = JSON.stringify(body);
     if (pendingRequest.current?.key !== key) pendingRequest.current = { key, batch: { ...body, request_id: randomUUID() } };
     Keyboard.dismiss(); lock.current = true; setSaving(true); setActionError(undefined);
     try {
       const saved = await saveDocumentReview(userId, id, pendingRequest.current!.batch);
       if (!saved.saved) throw new Error('Couldn’t confirm the save. Retry the same review.');
-      reloadProfile(); void refresh(); router.dismissTo('/documents');
+      reloadProfile(); void refreshReminders(); void refresh(); checkProcessing(id, true); router.dismissTo('/documents');
     } catch (e) {
       if (e instanceof ReconciliationError) {
         setFieldErrors(e.fields);
@@ -209,8 +274,73 @@ export default function Review() {
       <DocumentStatus loading={loading} error={error} retry={() => void load()} />
       {result && !loading && !error && <>
         {result.family_profile_id && <ThemedText type="small" themeColor="textSecondary">Family profile · {result.subject_name ?? 'Family member'}</ThemedText>}
-        <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 4, padding: 3, backgroundColor: theme.backgroundElement, borderRadius: Controls.radius }}>
-          {([['needs_review', `Needs Review (${needsReview.length})`], ['matched', `Matched (${matched.length})`]] as const).map(([key,label]) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: activeTab === key }} onPress={() => setActiveTab(key)} style={[styles.center, { flex: 1, minHeight: 38, borderRadius: Controls.radius - 3, backgroundColor: activeTab === key ? theme.button : 'transparent' }]}><ThemedText type="smallBold" themeColor={activeTab === key ? 'onButton' : 'textSecondary'}>{label}</ThemedText></Pressable>)}
+        {!!result.extraction_ambiguities?.length && <ThemedText themeColor="warning">Conflicting values detected for {result.extraction_ambiguities.map(formatDocumentFieldLabel).join(', ')}. Check the original document for clarification.</ThemedText>}
+        {!!result.reminder_proposals?.length && result.reminder_proposals.map(proposal => {
+          const draft = drafts[proposal.id];
+          const baseClock = splitClock(proposal.time ?? proposal.raw_time);
+          const hour = draft?.hour ?? baseClock.hour;
+          const minute = draft?.minute ?? baseClock.minute;
+          return draft?.removed
+            ? <View key={proposal.id} style={[card, { padding: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+              <ThemedText type="small" themeColor="textSecondary">Removed {draft?.title ?? proposal.title}</ThemedText>
+              <Pressable accessibilityRole="button" disabled={editDisabled} onPress={() => updateDraft(proposal.id, { removed: false })}><ThemedText type="smallBold" themeColor="accent">Undo</ThemedText></Pressable>
+            </View>
+            : <View key={proposal.id} style={[card, { padding: 12, gap: 6 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <ThemedText type="smallBold">Detected Reminder</ThemedText>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Remove reminder ${proposal.title}`} disabled={editDisabled} onPress={() => updateDraft(proposal.id, { removed: true })} style={[styles.center, { width: 34, height: 34, marginTop: -4, marginRight: -4 }]}>
+                  <Glyph ios="xmark" icon="close" color={theme.textSecondary} size={19} />
+                </Pressable>
+              </View>
+              <FormInput label="Reminder title" icon={icons.edit} value={draft?.title ?? proposal.title} editable={!editDisabled} maxLength={300} onChangeText={title => updateDraft(proposal.id, { title })} />
+              <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
+                <View style={{ flex: 2.1, minWidth: 0 }}>
+                  <FormInput label="Date (DD-MM-YYYY)" icon={icons.edit} value={draft?.value ?? formatDisplayDate(proposal.date, proposal.raw_date)} editable={!editDisabled} onChangeText={value => updateDraft(proposal.id, { value })} />
+                </View>
+                <View style={{ flex: 0.9, minWidth: 58 }}>
+                  <FormInput label="Hour" placeholder="HH" value={hour} keyboardType="number-pad" maxLength={2} editable={!editDisabled} onChangeText={next => updateDraft(proposal.id, { hour: next.replace(/\D/g, '').slice(0, 2) })} />
+                </View>
+                <View style={{ flex: 0.9, minWidth: 58 }}>
+                  <FormInput label="Min" placeholder="mm" value={minute} keyboardType="number-pad" maxLength={2} editable={!editDisabled} onChangeText={next => updateDraft(proposal.id, { minute: next.replace(/\D/g, '').slice(0, 2) })} />
+                </View>
+              </View>
+              {fieldErrors[proposal.id] && <ThemedText type="small" themeColor="error" accessibilityRole="alert">{fieldErrors[proposal.id]}</ThemedText>}
+            </View>;
+        })}
+        <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 6, padding: 4, backgroundColor: theme.backgroundElement, borderRadius: Controls.radius }}>
+          {([
+            ['needs_review', `Needs Review (${needsReview.length})`, 1.55],
+            ['matched', `Matched (${matched.length})`, 0.95],
+          ] as const).map(([key, label, weight]) => {
+            const selected = activeTab === key;
+            const primary = key === 'needs_review';
+            return (
+              <Pressable
+                key={key}
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                onPress={() => setActiveTab(key)}
+                style={[
+                  styles.center,
+                  {
+                    flex: weight,
+                    minHeight: primary ? 42 : 40,
+                    paddingHorizontal: primary ? 12 : 8,
+                    borderRadius: Controls.radius - 3,
+                    backgroundColor: selected ? theme.button : 'transparent',
+                    ...(primary && !selected && { borderWidth: 1, borderColor: theme.accent }),
+                  },
+                ]}>
+                <ThemedText
+                  type={primary ? 'smallBold' : 'small'}
+                  numberOfLines={1}
+                  themeColor={selected ? 'onButton' : primary ? 'accent' : 'textSecondary'}
+                  style={primary ? { fontWeight: '700' } : undefined}>
+                  {label}
+                </ThemedText>
+              </Pressable>
+            );
+          })}
         </View>
         <View style={[card, { padding: 12, gap: 10 }]}>
           {(activeTab === 'needs_review' ? needsReview : matched).map(renderField)}

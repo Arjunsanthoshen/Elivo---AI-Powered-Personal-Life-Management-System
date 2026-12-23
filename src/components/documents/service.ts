@@ -7,6 +7,7 @@ export class UnconfirmedDocumentOperation extends Error {
   constructor() { super('The server did not confirm the document operation.'); }
 }
 export function uploadErrorMessage(error: unknown): string {
+  if (error instanceof Error && /duplicate documents|Sign in to upload/.test(error.message)) return error.message;
   const fallback = 'Couldn’t confirm the upload. Check your connection and vault before trying again.';
   if (error instanceof UnconfirmedDocumentOperation || !error || typeof error !== 'object') return fallback;
   const { code, status, statusCode, name } = error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown };
@@ -68,19 +69,11 @@ export async function getDocument(userId: string, id: string): Promise<VaultFile
   if (error) throw error;
   return data ? displayFile(data as DocumentRow) : null;
 }
-export async function uploadDocument(userId: string, id: string, draft: DocumentDraft, bytes: ArrayBuffer) {
-  const issue = validateDocumentBytes(draft.mimeType, bytes);
-  if (issue || !draft.title.trim()) throw new Error(issue || 'Enter a title.');
-  const category = draft.category?.trim() || PENDING_CATEGORY;
-  if (draft.familyProfileId) {
-    const { data, error } = await supabase.from('family_profiles').select('id').eq('owner_user_id', userId).eq('id', draft.familyProfileId).maybeSingle();
-    if (error || !data) throw new Error('The selected family profile is unavailable.');
-  }
-  const storagePath = objectPath(userId, id, draft.mimeType, category);
-  // Retrying the same selected upload after an ambiguous response must not create a second row.
-  const previous = await getDocument(userId, id);
-  if (previous) return previous;
-  const { error: uploadError } = await bucket().upload(storagePath, bytes, { contentType: draft.mimeType, upsert: false, cacheControl: '0' });
+export class DuplicateDocumentError extends Error {
+  constructor(public file: VaultFile) { super('This document is already in your Vault.'); }
+}
+async function uploadVerifiedBytes(storagePath: string, mime: DocumentDraft['mimeType'], bytes: ArrayBuffer) {
+  const { error: uploadError } = await bucket().upload(storagePath, bytes, { contentType: mime, upsert: false, cacheControl: '0' });
   if (uploadError) {
     const uncertain = uploadError.name === 'StorageUnknownError' || ('status' in uploadError && Number(uploadError.status) >= 500);
     const duplicate = ('status' in uploadError && Number(uploadError.status) === 409) || ('code' in uploadError && ['Duplicate', 'ResourceAlreadyExists', 'KeyAlreadyExists'].includes(String(uploadError.code)));
@@ -98,7 +91,23 @@ export async function uploadDocument(userId: string, id: string, draft: Document
     } catch {
       throw new UnconfirmedDocumentOperation();
     }
+    return duplicate;
   }
+  return false;
+}
+export async function uploadDocument(userId: string, id: string, draft: DocumentDraft, bytes: ArrayBuffer) {
+  const issue = validateDocumentBytes(draft.mimeType, bytes);
+  if (issue || !draft.title.trim()) throw new Error(issue || 'Enter a title.');
+  const category = draft.category?.trim() || PENDING_CATEGORY;
+  if (draft.familyProfileId) {
+    const { data, error } = await supabase.from('family_profiles').select('id').eq('owner_user_id', userId).eq('id', draft.familyProfileId).maybeSingle();
+    if (error || !data) throw new Error('The selected family profile is unavailable.');
+  }
+  const storagePath = objectPath(userId, id, draft.mimeType, category);
+  // Retrying the same selected upload after an ambiguous response must not create a second row.
+  const previous = await getDocument(userId, id);
+  if (previous) return previous;
+  await uploadVerifiedBytes(storagePath, draft.mimeType, bytes);
   const { data, error, status } = await supabase.from('documents').insert({
     id, owner_user_id: userId, family_profile_id: draft.familyProfileId || null,
     title: draft.title.trim(), document_type: category, storage_path: storagePath,
@@ -113,6 +122,64 @@ export async function uploadDocument(userId: string, id: string, draft: Document
   if (status === 0 || status >= 500) throw new UnconfirmedDocumentOperation();
   throw error;
 }
+/**
+ * Reserve metadata before uploading. The scoped unique hash index serializes
+ * competing reservations, while every new generation receives a fresh object
+ * path so an earlier deletion journal cannot remove its bytes.
+ */
+export async function uploadHashedDocument(userId: string, id: string, draft: DocumentDraft, bytes: ArrayBuffer, hash: string, matched?: VaultFile) {
+  const issue = validateDocumentBytes(draft.mimeType, bytes);
+  if (issue || !draft.title.trim() || !/^[0-9a-f]{64}$/.test(hash)) throw new Error(issue || 'Invalid document upload.');
+  const family = draft.familyProfileId || null;
+  if (family) {
+    const { data, error } = await supabase.from('family_profiles').select('id').eq('owner_user_id', userId).eq('id', family).maybeSingle();
+    if (error || !data) throw new Error('The selected family profile is unavailable.');
+  }
+  let file = matched;
+  let newlyReserved = false;
+  if (!file) {
+    const { data, error, status } = await supabase.from('documents').insert({
+      id, owner_user_id: userId, family_profile_id: family,
+      title: draft.title.trim(), document_type: draft.category?.trim() || PENDING_CATEGORY,
+      storage_path: objectPath(userId, id, draft.mimeType), mime_type: draft.mimeType,
+      file_size_bytes: bytes.byteLength, processing_status: 'uploaded', content_sha256: hash,
+    }).select(columns).single();
+    if (!error) { file = displayFile(data as DocumentRow); newlyReserved = true; }
+    else {
+      // A competing insert or lost response may already own this fingerprint.
+      let query = supabase.from('documents').select(columns).eq('owner_user_id', userId).eq('content_sha256', hash);
+      query = family ? query.eq('family_profile_id', family) : query.is('family_profile_id', null);
+      const found = await query.maybeSingle();
+      if (found.error) throw new UnconfirmedDocumentOperation();
+      if (!found.data) {
+        if (status === 0 || status >= 500) throw new UnconfirmedDocumentOperation();
+        throw error;
+      }
+      file = displayFile(found.data as DocumentRow);
+    }
+  }
+  if (file.owner_user_id !== userId || file.family_profile_id !== family) throw new UnconfirmedDocumentOperation();
+  checkPath(userId, file.storage_path);
+  if (!newlyReserved) {
+    const exists = await bucket().exists(file.storage_path);
+    if (exists.data) throw new DuplicateDocumentError(file);
+    if (exists.error && !('code' in exists.error && exists.error.code === 'NoSuchKey')
+        && !('status' in exists.error && Number(exists.error.status) === 404)
+        && !('statusCode' in exists.error && Number(exists.error.statusCode) === 404)) throw exists.error;
+  }
+  if (file.mime_type !== draft.mimeType || (file.file_size_bytes !== null && file.file_size_bytes !== bytes.byteLength)) throw new UnconfirmedDocumentOperation();
+  const alreadyStored = await uploadVerifiedBytes(file.storage_path, draft.mimeType, bytes);
+  // A deletion may have won while the original was being transferred. Clean
+  // only this generation's now-unreferenced object, never a later upload.
+  const confirmed = await getDocument(userId, file.id);
+  if (!confirmed) {
+    await removeUnreferencedObject(userId, file.storage_path);
+    throw new UnconfirmedDocumentOperation();
+  }
+  if (alreadyStored) throw new DuplicateDocumentError(confirmed);
+  return confirmed;
+}
+
 export async function editDocument(userId: string, id: string, title: string, category?: string) {
   if (!title.trim() || (category !== undefined && (!category.trim() || category.trim() === PENDING_CATEGORY))) throw new Error('Enter a title and valid category.');
   const changes = { title: title.trim(), ...(category !== undefined && { document_type: category.trim() }) };

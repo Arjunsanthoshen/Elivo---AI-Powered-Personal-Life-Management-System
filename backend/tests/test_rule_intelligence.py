@@ -267,7 +267,7 @@ class LocalRouteTests(unittest.TestCase):
         pages = [ExtractedPage(1, "PERSONAL DETAILS\nFull Name: Synthetic Person", "digital")]
         document = {"id": str(doc_id), "processing_status": "completed"}
         with patch.object(documents, "get_user_client", return_value=Mock()), patch.object(documents, "get_service_client", return_value=Mock()), \
-                patch.object(documents, "owned_document", return_value=document) as owned, patch.object(documents, "load_extracted_pages", return_value=pages), \
+                patch.object(documents, "owned_document", return_value=document) as owned, patch.object(documents, "load_analysis_source", return_value=(pages, None)), \
                 patch("google.genai.Client", side_effect=AssertionError("Gemini must never be called")) as gemini:
             response = Response()
             result = documents.analyze_document_rules(doc_id, response, user)

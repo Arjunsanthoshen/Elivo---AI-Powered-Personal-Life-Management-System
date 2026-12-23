@@ -1,5 +1,6 @@
 """Owner-scoped document retrieval and extraction state transitions."""
 import json
+import re
 from dataclasses import asdict
 from uuid import UUID
 
@@ -68,7 +69,18 @@ def _artifact_path(document: dict) -> str:
     return f"{owner}/.elivo-extraction/{document_id}.json"
 
 
-def save_extracted_pages(client, document: dict, pages: list[ExtractedPage]) -> None:
+def document_filename(document: dict, artifact: dict | None = None) -> str | None:
+    candidate = artifact.get("original_filename") if artifact and "original_filename" in artifact else document.get("title")
+    if not isinstance(candidate, str) or len(candidate) > 200:
+        return None
+    name = re.split(r"[/\\]", candidate.strip())[-1]
+    return name if re.search(r"\.(?:pdf|png|jpe?g|webp|heic|heif)$", name, re.I) else None
+
+
+_FILENAME_UNSET = object()
+
+
+def save_extracted_pages(client, document: dict, pages: list[ExtractedPage], *, original_filename=_FILENAME_UNSET) -> None:
     """Store a private, versioned extraction artifact until text-only DB rows are supported."""
     path = _artifact_path(document)
     if document["storage_path"] == path:
@@ -80,6 +92,7 @@ def save_extracted_pages(client, document: dict, pages: list[ExtractedPage]) -> 
         "mime_type": document["mime_type"],
         "file_size_bytes": document.get("file_size_bytes"),
         "pages": [asdict(page) for page in pages],
+        "original_filename": document_filename(document) if original_filename is _FILENAME_UNSET else original_filename,
     }
     client.storage.from_(get_settings().supabase_health_bucket).upload(
         path, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -116,6 +129,12 @@ def load_extraction_artifact(client, document: dict) -> dict | None:
             or not any(page.text.strip() for page in pages)):
         return None
     return payload
+
+
+def load_analysis_source(client, document: dict) -> tuple[list[ExtractedPage] | None, str | None]:
+    artifact = load_extraction_artifact(client, document)
+    pages = [ExtractedPage(**page) for page in artifact["pages"]] if artifact else None
+    return pages, document_filename(document, artifact)
 
 
 def load_extracted_pages(client, document: dict) -> list[ExtractedPage] | None:

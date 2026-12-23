@@ -30,11 +30,23 @@ export type Reminder = {
   due: number;
   icon: 'shield' | 'tuition' | 'car' | 'card' | 'date';
   document?: string;
+  familyProfileId?: string | null;
   timing: (typeof timings)[number];
   notes: string;
   completed: boolean;
   reviewed?: boolean;
+  persisted?: boolean;
+  scheduledAt?: string;
+  reminderType?: string;
 };
+
+export function normalizeReminderTitle(title: string) {
+  return title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function reminderDuplicateKey(title: string, due: number, familyProfileId?: string | null) {
+  return `${familyProfileId ?? 'personal'}\n${due}\n${normalizeReminderTitle(title)}`;
+}
 export function newReminder(day: number): Reminder {
   return { id: '', title: '', due: day, icon: 'date', timing: timings[1], notes: '', completed: false };
 }
@@ -57,4 +69,14 @@ export function groupReminders(items: Reminder[], completed: boolean, day: numbe
     else groups.set(label, [item]);
   }
   return Array.from(groups);
+}
+
+export function reminderClock(item: Reminder): string | undefined {
+  if (item.reminderType !== 'journey' || !item.scheduledAt) return undefined;
+  const date = new Date(item.scheduledAt);
+  if (Number.isNaN(date.getTime())) return undefined;
+  // Date-only proposals use midnight UTC; show a clock time only when a
+  // separate scheduled journey time is stored.
+  if (date.toISOString() === dayDate(item.due).toISOString()) return undefined;
+  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
 }

@@ -5,14 +5,15 @@ import re
 from uuid import UUID
 
 from app.services import profile_reconciliation as reconciliation
+from app.services import document_deadlines as deadlines
 from app.services.document_categories import VAULT_CATEGORIES
-from app.services.document_intelligence import REVIEW_RECEIPT_FIELD, public_fields, KINDS_BY_NAME
-from app.services.rule_intelligence.normalization import normalize, normalize_date
+from app.services.document_intelligence import REVIEW_RECEIPT_FIELD, public_fields, KINDS_BY_NAME, is_travel_document
+from app.services.rule_intelligence.normalization import normalize, normalize_date, location_key
 
 CATEGORIES = VAULT_CATEGORIES
 CLASSIFICATION = {"document_classification", "document_parent_classification", "document_subtype"}
 FIELD_KEYS = ("id", "field_name", "field_value", "normalized_value", "review_status", "confidence_score", "page_number")
-DOCUMENT_KEYS = ("title", "document_type", "processing_status", "family_profile_id", "storage_path")
+DOCUMENT_KEYS = ("title", "document_type", "processing_status", "family_profile_id", "storage_path", "reviewed_deadlines")
 
 
 class BatchValidationError(ValueError):
@@ -32,7 +33,7 @@ def field_snapshot(fields):
 
 def snapshot(document, trusted, fields):
     profile_keys = ("id", "owner_user_id", *trusted.columns) if trusted.family_id else ("user_id", *trusted.columns)
-    return {"document": {key: document.get(key) for key in DOCUMENT_KEYS},
+    return {"document": {key: (document.get(key) or {} if key == "reviewed_deadlines" else document.get(key)) for key in DOCUMENT_KEYS},
             "fields": field_snapshot(fields),
             "profile": {key: trusted.profile.get(key) for key in profile_keys} if trusted.profile is not None else None,
             "items": sorted(trusted.items, key=lambda item: item["id"]),
@@ -59,8 +60,16 @@ def review_token(document, trusted, fields):
 
 
 def routine_ids(fields):
-    return [row["id"] for row in public_fields(fields) if row["field_name"] in reconciliation.PROFILE_FIELDS | reconciliation.DOCUMENT_ACTION_FIELDS
-            or row["field_name"].startswith("lab_result:")]
+    travel = is_travel_document(fields)
+    eligible = reconciliation.DOCUMENT_ACTION_FIELDS if travel else reconciliation.PROFILE_FIELDS | reconciliation.DOCUMENT_ACTION_FIELDS
+    public = public_fields(fields)
+    has_boarding = travel and any(row["field_name"] == "boarding_point" and row["review_status"] != "dismissed"
+                                  and location_key(row.get("normalized_value") or row["field_value"]) for row in public)
+    travel_locations = {"boarding_point", "journey_origin", "destination", "dropping_point"}
+    return [row["id"] for row in public if (row["field_name"] in eligible or row["field_name"].startswith("lab_result:"))
+            and not (travel and row["field_name"] in travel_locations and
+                     (not location_key(row.get("normalized_value") or row["field_value"])
+                      or (has_boarding and row["field_name"] == "journey_origin")))]
 
 
 def item_payload(trusted, base, field, value, source, context=None, singleton=False):
@@ -91,7 +100,7 @@ def document_only_value(field, value):
     return value.strip()
 
 
-def prepare(document, trusted, fields, body):
+def prepare(document, trusted, fields, body, now=None):
     """Return a write plan; validation and conflict checks precede the transaction."""
     if document["processing_status"] != "completed" or body["snapshot"] != review_token(document, trusted, fields):
         raise reconciliation.ReconciliationChanged()
@@ -190,15 +199,51 @@ def prepare(document, trusted, fields, body):
                 continue
         if row.get("normalized_value") != normalized or row["review_status"] != "verified":
             field_changes.append({"id": field_id, "normalized_value": normalized, "review_status": "verified"})
+    now = now or deadlines.current_time()
+    offered = {proposal["id"]: proposal for proposal in deadlines.proposals(document, fields, now)}
+    reminder_changes = []
+    reminder_ids = set()
+    accepted_reminder_keys = set()
+    for decision in body.get("reminders", []):
+        identifier = str(decision["id"])
+        if identifier in reminder_ids or identifier not in offered:
+            raise BatchValidationError({"review": "Reminder proposal changed. Reload review."})
+        reminder_ids.add(identifier)
+        proposal = offered[identifier]
+        value = decision.get("date")
+        scheduled_at = decision.get("scheduled_at")
+        reminder_title = decision.get("title")
+        if decision["action"] == "accept":
+            if ("raw_time" in proposal and scheduled_at is None) or not deadlines.future_schedule(value, scheduled_at, now):
+                errors[identifier] = "Enter a valid future reminder date and time, or remove it."
+            if reminder_title is not None and (not isinstance(reminder_title, str) or not reminder_title.strip() or len(reminder_title.strip()) > 300):
+                errors[identifier] = "Enter a reminder title of up to 300 characters."
+            final_title = (reminder_title.strip() if isinstance(reminder_title, str) and reminder_title.strip() else proposal["title"])
+            dedupe_key = (value, reconciliation.clean(final_title).casefold())
+            if identifier not in errors and value and dedupe_key in accepted_reminder_keys:
+                errors[identifier] = "A reminder with the same title and date is already included."
+            elif value:
+                accepted_reminder_keys.add(dedupe_key)
+        elif scheduled_at is not None or reminder_title is not None:
+            errors[identifier] = "Removed reminders must not include edits."
+        reminder_change = {key: proposal[key] for key in ("id", "key", "field_id", "title", "raw_date")}
+        reminder_change.update(action=decision["action"], date=value if decision["action"] == "accept" else None)
+        if isinstance(reminder_title, str) and reminder_title.strip():
+            reminder_change["title"] = reminder_title.strip()
+        if scheduled_at is not None:
+            reminder_change["scheduled_at"] = scheduled_at
+        reminder_changes.append(reminder_change)
+    if reminder_ids != set(offered):
+        errors["review"] = "Some reminder proposals are missing. Reload review."
     if errors:
         raise BatchValidationError(errors)
-    return {"expected": expected, "profile_patch": profile_patch, "item_changes": list(item_changes.values()),
+    return {"reminder_changes": reminder_changes, "expected": expected, "profile_patch": profile_patch, "item_changes": list(item_changes.values()),
             "field_changes": field_changes, "title": title.strip() if title is not None else None,
             "category": category, "receipt_id": receipt_id_for(document["id"]),
             "receipt": str(body["request_id"]) + ":" + digest(body)}
 
 
-def save(client, owner, document_id, body, account_email=None):
+def save(client, owner, document_id, body, account_email=None, now=None):
     document, trusted, fields = reconciliation.document_review(client, owner, document_id, account_email)
     receipt = str(body["request_id"]) + ":" + digest(body)
     existing = read_receipt(client, document)
@@ -212,7 +257,7 @@ def save(client, owner, document_id, body, account_email=None):
             return {"saved": True, "replayed": True}
         if parts[0] == str(body["request_id"]):
             raise reconciliation.ReconciliationChanged()
-    plan = prepare(document, trusted, fields, body)
+    plan = prepare(document, trusted, fields, body, now)
     result = client.rpc("save_document_review", {"p_document_id": document_id, "p_plan": plan}).execute().data
     if not isinstance(result, dict) or result.get("saved") is not True:
         raise RuntimeError("Database did not confirm atomic review save")

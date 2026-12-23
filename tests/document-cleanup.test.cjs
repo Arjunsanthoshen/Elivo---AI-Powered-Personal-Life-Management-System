@@ -114,16 +114,20 @@ test('Vault upload control is a circular plus button with an accessible name', (
   });
   const routes = [];
   const dependencies = {
-    react: { useState: initial => [initial, () => {}], useCallback: callback => callback },
+    react: { useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useRef: initial => ({ current: initial }), useCallback: callback => callback, useEffect: () => {}, useMemo: fn => fn() },
     'react/jsx-runtime': require('react/jsx-runtime'),
     'expo-router': { router: { push: route => routes.push(route) }, useFocusEffect: () => {}, useLocalSearchParams: () => ({}) },
-    'react-native': { Keyboard: { dismiss: () => {} }, Pressable: 'Pressable', View: 'View' },
+    'react-native': { ActivityIndicator: 'ActivityIndicator', Keyboard: { dismiss: () => {} }, Platform: { OS: 'android' }, Pressable: 'Pressable', View: 'View' },
+    '@/auth/session': { useSession: () => ({ session: { user: { id: 'owner' } } }) },
     '@/components/button': { Button: 'Button' },
-    '@/components/dashboard/controls': { Glyph: 'Glyph' },
+    '@/components/dashboard/controls': { Dialog: 'Dialog', Glyph: 'Glyph' },
     '@/components/documents/data': documentData,
+    '@/components/documents/device-files': { shareDocumentFiles: async () => ({ shared: [], failed: [] }) },
     '@/components/documents/filter-sheet': { CategoryFilterSheet: 'CategoryFilterSheet' },
+    '@/components/documents/processing': { searchDocuments: async () => [], vaultRowStatus: () => undefined },
+    '@/components/documents/service': { signedDocumentUrl: async () => 'https://example.invalid/signed' },
     '@/components/documents/ui': { DocumentScreen: 'DocumentScreen', DocumentStatus: 'DocumentStatus', FileRow: 'FileRow', Icon: 'Icon', styles: { center: {} } },
-    '@/components/documents/vault': { useVault: () => ({ files: [], processing: {}, checkProcessing: () => {}, refresh: () => {} }) },
+    '@/components/documents/vault': { useVault: () => ({ files: [], processing: {}, batch: [], checkProcessing: () => {}, refresh: () => {}, remove: async () => true, retryBatchItem: () => {}, dismissBatch: () => {} }) },
     '@/components/form-input': { FormInput: 'FormInput' },
     '@/components/themed-text': { ThemedText: 'ThemedText' },
     '@/constants/theme': { Spacing: { two: 8 }, Typography: {} },
@@ -340,6 +344,7 @@ test('viewer keeps preview and opening controls while overflow actions retain ex
 });
 
 test('image preview renews expired links on focus and resume, retries image failures once, and offers Retry on failure', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
   const values = [];
@@ -369,6 +374,7 @@ test('image preview renews expired links on focus and resume, retries image fail
         }
       },
       useCallback: callback => callback,
+      useRef: initial => {const slot=index++;if(!(slot in values))values[slot]={current:initial};return values[slot];},
     },
     'expo-image': { Image: 'Image' },
     'expo-router': { useFocusEffect: callback => { focusCallback = callback; } },
@@ -377,6 +383,7 @@ test('image preview renews expired links on focus and resume, retries image fail
       AppState: { addEventListener: (event, callback) => { appStateCallback = callback; return { remove: () => { appStateCallback = undefined; } }; } },
     },
     '@/hooks/use-theme': { useTheme: () => ({ accent: '#0d9488' }) },
+    '@/components/themed-text': { ThemedText: 'ThemedText' },
     './device-files': { downloadLocalDocument: async (file, url) => {
       assert.equal(file.file_size_bytes, imageFile.file_size_bytes);
       return { uri: `file:///cache/${url}.jpg`, exists: true, delete() { removed.push(url); this.exists = false; } };
@@ -436,11 +443,15 @@ test('image preview renews expired links on focus and resume, retries image fail
   tree = render();
   assert.equal(children(tree)[0].props.source.uri, 'file:///cache/signed-6.jpg');
   assert.equal(errorStatus(tree), undefined);
+  t.mock.timers.tick(45_001);
+  tree=render();
+  assert.match(errorStatus(tree).props.error,/timed out/);
   effectCleanup?.();
   assert.deepEqual(removed, ['signed-1', 'signed-2', 'signed-4', 'signed-5', 'signed-6']);
 });
 
-test('PDF preview loading bar fills monotonically from empty through the first rendered page', async () => {
+test('PDF preview loading bar fills monotonically from empty through the first rendered page', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
   let instance;
   let index = 0;
   let finishSigning;
@@ -451,7 +462,6 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   let deleted = 0;
   const signed = new Promise(resolve => { finishSigning = resolve; });
   const animations = [];
-  let finishAnimation;
   const theme = { accent: '#0d9488', divider: '#ddd', backgroundElement: '#fff', text: '#111' };
   function mount(Component, props) {
     const slots = [];
@@ -461,6 +471,8 @@ test('PDF preview loading bar fills monotonically from empty through the first r
     };
   }
   function sameDeps(a, b) { return a && a.length === b.length && a.every((value, i) => value === b[i]); }
+  let evictions = [];
+  const cachedEntries = new Map();
   const { DocumentPdfPreview } = load('src/components/documents/pdf-preview.tsx', {
     'react/jsx-runtime': require('react/jsx-runtime'),
     react: {
@@ -492,12 +504,18 @@ test('PDF preview loading bar fills monotonically from empty through the first r
       StyleSheet: { create: styles => styles, absoluteFill: {} }, Easing: { out: value => value, cubic: value => value },
       Animated: {
         Value: class { constructor(value) { this.initial = value; } }, View: 'AnimatedView',
-        timing: (value, options) => ({ start: callback => { animations.push(options); finishAnimation = callback; }, stop() {} }),
+        timing: (value, options) => ({ start: () => { animations.push(options); }, stop() {} }),
         loop: () => { throw new Error('Progress must not loop'); },
       },
     },
     '@/components/themed-text': { ThemedText: 'ThemedText' }, '@/hooks/use-theme': { useTheme: () => theme },
-    './pdf-canvas': { default: 'PdfCanvas' },
+    './pdf-cache': {
+      pdfCacheKey: (userId, file) => `${userId}:${file.id}:${file.storage_path ?? ''}`,
+      getCachedPdf: key => cachedEntries.get(key),
+      setCachedPdf: (key, encoded, size) => cachedEntries.set(key, { encoded, size }),
+      evictPdfCache: (userId, fileId) => evictions.push([userId, fileId]),
+    },
+    './pdf-canvas': { __esModule: true, default: 'PdfCanvas' },
     './device-files': {
       downloadLocalDocument: (_file, _url, signal, progress) => {
         downloadSignal = signal; lateProgress = progress;
@@ -507,8 +525,13 @@ test('PDF preview loading bar fills monotonically from empty through the first r
     './ui': { DocumentStatus: 'DocumentStatus' },
     './service': { signedDocumentUrl: () => signed },
   });
-  const root = mount(DocumentPdfPreview, { userId: 'owner', file: { id: 'pdf', mime_type: 'application/pdf', file_size_bytes: 1000 }, zoom: false });
+  const root = mount(DocumentPdfPreview, { userId: 'owner', file: { id: 'pdf', storage_path: 'owner/vault/pdf.pdf', mime_type: 'application/pdf', file_size_bytes: 1000 }, zoom: false });
   const attemptElement = root.render();
+  const timedOut = mount(attemptElement.type, attemptElement.props);
+  timedOut.render();
+  t.mock.timers.tick(60_001);
+  assert.match(timedOut.render().props.children[2].props.children.props.error,/could not be previewed/);
+  timedOut.cleanup();
   const attempt = mount(attemptElement.type, attemptElement.props);
   let preview = attempt.render();
   const overlay = tree => tree.props.children[1];
@@ -531,7 +554,7 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   preview = attempt.render();
   const canvas = preview.props.children[0];
   assert.equal(canvas.props.density, 3);
-  assert.equal(canvas.props.dom.useExpoDOMWebView, false, 'Android uses the SDK-compatible RN WebView command bridge');
+  assert.equal(canvas.props.dom, undefined, 'native PDF preview no longer uses Expo DOM runtime');
   assert.equal(barOf(preview).props.percent, 12);
   await canvas.props.onProgress('transfer', 500, 1000);
   bar = barOf(attempt.render());
@@ -549,13 +572,7 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   await canvas.props.onProgress('page');
   assert.equal(barOf(attempt.render()).props.percent, 95);
   await canvas.props.onReady();
-  bar = barOf(attempt.render());
-  assert.equal(bar.props.percent, 100);
-  loadingBar.render(bar.props);
-  assert.equal(animations.at(-1).toValue, 1);
-  finishAnimation({ finished: false });
-  assert.equal(barOf(attempt.render()).props.percent, 100);
-  finishAnimation({ finished: true });
+  // A ready canvas must be shown even if the native progress animation never finishes.
   assert.equal(overlay(attempt.render()), false);
   loadingBar.cleanup();
 
@@ -574,7 +591,6 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   await canvas.props.onReady();
   await canvas.props.onFailure();
   assert.equal(await canvas.props.readChunk(0), '');
-  canvas.props.dom.onRenderProcessGone();
   assert.equal(stateWrites, writesAfterUnmount, 'late native callbacks cannot update an unmounted attempt');
 
   const retryElement = root.render();
@@ -582,12 +598,13 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   retryAttempt.render();
   await new Promise(setImmediate);
   const oldCanvas = retryAttempt.render().props.children[0];
-  oldCanvas.props.dom.onRenderProcessGone();
+  await oldCanvas.props.onFailure();
   const failed = retryAttempt.render();
   assert.equal(failed.props.children[0], false);
   const retryStatus = failed.props.children[2].props.children;
   assert.ok(retryStatus.props.error.includes('could not be previewed'));
   retryStatus.props.retry();
+  assert.deepEqual(evictions, [['owner', 'pdf']], 'retry clears cached PDF bytes before re-downloading');
   const newAttempt = root.render();
   assert.notEqual(newAttempt.key, retryElement.key);
   const writesAfterFailure = stateWrites;
@@ -599,16 +616,228 @@ test('PDF preview loading bar fills monotonically from empty through the first r
   root.cleanup();
 });
 
-test('PDF DOM ignores rejected progress notifications and stops bridge reads after unmount', async () => {
+test('PDF preview uses session cache without re-signing or re-downloading', async () => {
+  let instance, index;
+  let signedCalls = 0, downloadCalls = 0;
+  const cachedEntries = new Map([['owner:pdf:owner/vault/pdf.pdf', { encoded: 'AQID', size: 3 }]]);
+  function sameDeps(a, b) { return a && a.length === b.length && a.every((v, i) => v === b[i]); }
+  function mount(Component, props) {
+    const slots = [];
+    return {
+      render(next = props) { instance = slots; index = 0; return Component(next); },
+      cleanup() { for (const slot of slots) slot?.cleanup?.(); },
+    };
+  }
+  const { DocumentPdfPreview } = load('src/components/documents/pdf-preview.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    react: {
+      useState: initial => {
+        const slots = instance, slot = index++;
+        if (!(slot in slots)) slots[slot] = { value: typeof initial === 'function' ? initial() : initial };
+        return [slots[slot].value, next => { slots[slot].value = typeof next === 'function' ? next(slots[slot].value) : next; }];
+      },
+      useRef: initial => {
+        const slot = index++;
+        if (!(slot in instance)) instance[slot] = { current: initial };
+        return instance[slot];
+      },
+      useCallback: (cb, deps) => {
+        const slot = index++;
+        if (!sameDeps(instance[slot]?.deps, deps)) instance[slot] = { value: cb, deps };
+        return instance[slot].value;
+      },
+      useEffect: (effect, deps) => {
+        const slot = index++;
+        if (!sameDeps(instance[slot]?.deps, deps)) {
+          instance[slot]?.cleanup?.();
+          instance[slot] = { deps, cleanup: effect() };
+        }
+      },
+    },
+    'react-native': {
+      View: 'View', Platform: { OS: 'android' }, useWindowDimensions: () => ({ scale: 3 }),
+      StyleSheet: { create: styles => styles, absoluteFill: {} }, Easing: { out: v => v, cubic: v => v },
+      Animated: { Value: class {}, View: 'AnimatedView', timing: () => ({ start() {}, stop() {} }) },
+    },
+    '@/components/themed-text': { ThemedText: 'ThemedText' },
+    '@/hooks/use-theme': { useTheme: () => ({ accent: '#0d9488', divider: '#ddd', backgroundElement: '#fff', text: '#111' }) },
+    './pdf-cache': {
+      pdfCacheKey: (userId, file) => `${userId}:${file.id}:${file.storage_path}`,
+      getCachedPdf: key => cachedEntries.get(key),
+      setCachedPdf: () => {},
+      evictPdfCache: () => {},
+    },
+    './pdf-canvas': { __esModule: true, default: 'PdfCanvas' },
+    './device-files': { downloadLocalDocument: () => { downloadCalls++; throw new Error('Should not download'); } },
+    './ui': { DocumentStatus: 'DocumentStatus' },
+    './service': { signedDocumentUrl: () => { signedCalls++; throw new Error('Should not sign'); } },
+  });
+  const root = mount(DocumentPdfPreview, { userId: 'owner', file: { id: 'pdf', storage_path: 'owner/vault/pdf.pdf', mime_type: 'application/pdf', file_size_bytes: 3 }, zoom: false });
+  const attemptEl = root.render();
+  const attempt = mount(attemptEl.type, attemptEl.props);
+  try {
+    const tree = attempt.render();
+    const canvas = tree.props.children[0];
+    assert.equal(canvas.type, 'PdfCanvas');
+    const meta = await canvas.props.prepareLocal();
+    assert.equal(meta.encodedLength, 4);
+    assert.equal(meta.size, 3);
+    assert.equal(await canvas.props.readChunk(0), 'AQID');
+    assert.equal(signedCalls, 0);
+    assert.equal(downloadCalls, 0);
+  } finally {
+    attempt.cleanup();
+    root.cleanup();
+  }
+});
+
+test('native PDF canvas uses react-native-webview directly with ack-driven transfer and strict navigation', async () => {
+  const fs = require('node:fs');
+  const nativeSource = fs.readFileSync('src/components/documents/pdf-canvas.tsx', 'utf8');
+  const previewSource = fs.readFileSync('src/components/documents/pdf-preview.tsx', 'utf8');
+  const webSource = fs.readFileSync('src/components/documents/pdf-canvas.web.tsx', 'utf8');
+  const viewerHtml = fs.readFileSync('assets/pdf-viewer.html', 'utf8');
+  assert.doesNotMatch(nativeSource, /['"]use dom['"]|expo\/dom|\$\$EXPO_DOM_HOST_OS/);
+  assert.doesNotMatch(previewSource, /['"]use dom['"]|expo\/dom|useExpoDOMWebView|\$\$EXPO_DOM_HOST_OS/);
+  assert.doesNotMatch(webSource, /['"]use dom['"]|expo\/dom|\$\$EXPO_DOM_HOST_OS/);
+  assert.match(viewerHtml, /connect-src 'none'/);
+  assert.match(viewerHtml, /globalThis\.__elivoPdfjs/);
+  assert.doesNotMatch(viewerHtml, /\$\$EXPO_DOM_HOST_OS|<script[^>]+src=/i);
+
+  let instance, index;
+  const injected = [];
+  const progressEvents = [];
+  let prepareCalls = 0, readCalls = 0, readyCalls = 0, failCalls = 0;
+  function sameDeps(a, b) { return a && a.length === b.length && a.every((v, i) => v === b[i]); }
+  function mount(Component, props) {
+    const slots = [];
+    return {
+      render(next = props) { instance = slots; index = 0; return Component(next); },
+      cleanup() { for (const slot of slots) slot?.cleanup?.(); },
+    };
+  }
+  const PdfCanvas = load('src/components/documents/pdf-canvas.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    react: {
+      useState: initial => {
+        const slots = instance, slot = index++;
+        if (!(slot in slots)) slots[slot] = { value: typeof initial === 'function' ? initial() : initial };
+        return [slots[slot].value, next => { slots[slot].value = typeof next === 'function' ? next(slots[slot].value) : next; }];
+      },
+      useRef: initial => {
+        const slot = index++;
+        if (!(slot in instance)) instance[slot] = { current: initial };
+        return instance[slot];
+      },
+      useEffect: (effect, deps) => {
+        const slot = index++;
+        if (!sameDeps(instance[slot]?.deps, deps)) {
+          instance[slot]?.cleanup?.();
+          instance[slot] = { deps, cleanup: effect() };
+        }
+      },
+    },
+    'react-native-webview': { WebView: 'WebView' },
+    './pdf-cache': { getPdfViewerHtmlUri: async () => 'file:///cache/elivo-pdf-viewer.html' },
+  }).default;
+
+  const baseProps = {
+    expectedSize: 3, density: 2, zoom: false, background: '#fff', color: '#111', accent: '#0d9488',
+    prepareLocal: async () => { prepareCalls++; return { encodedLength: 4, size: 3, chunkSize: 4 }; },
+    readChunk: async () => { readCalls++; return 'AQID'; },
+    onProgress: async (phase, b, t) => { progressEvents.push([phase, b, t]); },
+    onReady: async () => { readyCalls++; },
+    onFailure: async () => { failCalls++; },
+  };
+  const mounted = mount(PdfCanvas, baseProps);
+  assert.equal(mounted.render(baseProps), null);
+  await new Promise(setImmediate);
+  let view = mounted.render(baseProps);
+  assert.equal(view.type, 'WebView');
+  assert.equal(view.props.source.uri, 'file:///cache/elivo-pdf-viewer.html');
+  assert.equal(view.props.nestedScrollEnabled, true);
+  assert.equal(view.props.allowUniversalAccessFromFileURLs, false);
+  assert.equal(view.props.allowFileAccessFromFileURLs, false);
+  assert.equal(view.props.onShouldStartLoadWithRequest({ url: 'file:///cache/elivo-pdf-viewer.html' }), true);
+  assert.equal(view.props.onShouldStartLoadWithRequest({ url: 'about:blank' }), true);
+  assert.equal(view.props.onShouldStartLoadWithRequest({ url: 'https://evil.example/steal' }), false);
+
+  // Re-create the effect slot after attaching the fake WebView ref to mirror React commit order.
+  const webRefSlot = instance.find(slot => slot && 'current' in slot && slot.current === null);
+  webRefSlot.current = { injectJavaScript: code => injected.push(code) };
+  mounted.render({ ...baseProps, zoom: false });
+  // Ensure the dispose effect captures the attached ref on unmount.
+  const disposeEffectSlot = instance.find(slot => slot && Array.isArray(slot.deps) && slot.deps.length === 1 && slot.deps[0] === 'file:///cache/elivo-pdf-viewer.html');
+  assert.ok(disposeEffectSlot);
+  disposeEffectSlot.deps = ['prev'];
+  mounted.render({ ...baseProps, zoom: false });
+
+  // Repeated viewerReady messages must not restart loading.
+  view.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'viewerReady' }) } });
+  view.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'viewerReady' }) } });
+  await new Promise(setImmediate);
+  assert.equal(prepareCalls, 1);
+  assert.match(injected.at(-1), /__elivoPdf\.init/);
+
+  // Malformed message is ignored safely.
+  view.props.onMessage({ nativeEvent: { data: '{not-json' } });
+  assert.equal(failCalls, 0);
+
+  // Ack-driven chunk transfer + progress + ready.
+  view.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'needChunk', offset: 0 }) } });
+  await new Promise(setImmediate);
+  assert.equal(readCalls, 1);
+  assert.match(injected.at(-1), /__elivoPdf\.receiveChunk\(0,"AQID"\)/);
+  view.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'progress', phase: 'parse' }) } });
+  view.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', numPages: 2 }) } });
+  assert.equal(readyCalls, 1);
+  assert.deepEqual(progressEvents, [['parse', undefined, undefined]]);
+
+  // Toggling zoom or theme updates in-place without re-downloading.
+  const countBeforeZoom = injected.length;
+  mounted.render({ ...baseProps, zoom: true, background: '#000' });
+  assert.equal(prepareCalls, 1);
+  assert.ok(injected.slice(countBeforeZoom).some(code => code.includes('setZoom(true)')));
+  assert.ok(injected.slice(countBeforeZoom).some(code => code.includes('setTheme')));
+
+  // Cleanup disposes the viewer and blocks late messages.
+  mounted.cleanup();
+  assert.match(injected.at(-1), /__elivoPdf\.dispose/);
+  view.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'error' }) } });
+  assert.equal(failCalls, 0);
+});
+
+test('PDF cache enforces LRU bounds, key isolation and owner eviction', () => {
+  const cache = load('src/components/documents/pdf-cache.ts', {
+    'expo-file-system': { File: class {}, Paths: { cache: '/tmp' } },
+    'react-native': { Image: { resolveAssetSource: () => null }, Platform: { OS: 'android' } },
+  });
+  for (let i = 1; i <= 6; i++) {
+    cache.setCachedPdf(cache.pdfCacheKey('u1', { id: `doc${i}`, storage_path: `u1/doc${i}.pdf` }), 'AQID', 3);
+  }
+  assert.equal(cache.getCachedPdf(cache.pdfCacheKey('u1', { id: 'doc1', storage_path: 'u1/doc1.pdf' })), undefined, 'oldest entry evicted at max 5');
+  assert.equal(cache.getCachedPdf(cache.pdfCacheKey('u1', { id: 'doc6', storage_path: 'u1/doc6.pdf' })).size, 3);
+  assert.notEqual(
+    cache.pdfCacheKey('u1', { id: 'doc6', storage_path: 'u1/doc6.pdf', updated_at: 'v1' }),
+    cache.pdfCacheKey('u1', { id: 'doc6', storage_path: 'u1/doc6.pdf', updated_at: 'v2' }),
+  );
+  cache.setCachedPdf(cache.pdfCacheKey('u2', { id: 'doc6', storage_path: 'u2/doc6.pdf' }), 'AQID', 3);
+  cache.evictPdfCache('u1', 'doc6');
+  assert.equal(cache.getCachedPdf(cache.pdfCacheKey('u1', { id: 'doc6', storage_path: 'u1/doc6.pdf' })), undefined);
+  assert.equal(cache.getCachedPdf(cache.pdfCacheKey('u2', { id: 'doc6', storage_path: 'u2/doc6.pdf' })).size, 3, 'other accounts stay isolated');
+  cache.clearPdfCache();
+  assert.equal(cache.getCachedPdf(cache.pdfCacheKey('u2', { id: 'doc6', storage_path: 'u2/doc6.pdf' })), undefined);
+});
+
+test('PDF web renderer ignores rejected progress notifications and stops bridge reads after unmount', async () => {
   const originalFetch = global.fetch;
   const originalLocation = global.location;
   const cleanups = [];
   let opened = 0, destroyed = 0, progress = 0, failures = 0, reads = 0;
   let resolveLocal;
   const fakeDocument = { numPages: 1 };
-  const PdfCanvas = load('src/components/documents/pdf-canvas.tsx', {
+  const PdfCanvas = load('src/components/documents/pdf-canvas.web.tsx', {
     'react/jsx-runtime': require('react/jsx-runtime'),
-    'expo/dom': { IS_DOM: true },
     react: {
       useState: initial => [initial, () => {}],
       useRef: initial => ({ current: initial }),

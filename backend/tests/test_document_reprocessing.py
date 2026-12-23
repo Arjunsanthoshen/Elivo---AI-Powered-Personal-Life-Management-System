@@ -207,7 +207,7 @@ class ReconciliationTests(unittest.TestCase):
         pages = [ExtractedPage(1, LICENCE_TEXT, "ocr")]
         with patch.object(documents, "get_user_client", return_value=db), patch.object(documents, "get_service_client", return_value=db), \
                 patch.object(documents, "owned_document", return_value=document), patch.object(documents, "transition_status", return_value=True), \
-                patch.object(documents, "load_extracted_pages", return_value=pages) as load:
+                patch.object(documents, "load_analysis_source", return_value=(pages, "licence.pdf")) as load:
             result = documents.analyze_document(UUID(DOC_ID), Response(), user)
             self.assertEqual(result["analysis_status"], "completed")
             self.assertEqual({row["field_name"]: row["field_value"] for row in result["fields"]}["document_classification"], "driving_licence")

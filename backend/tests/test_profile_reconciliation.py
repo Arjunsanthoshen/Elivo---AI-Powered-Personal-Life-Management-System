@@ -61,6 +61,7 @@ class Query:
     def is_(self, key, value): assert value == "null"; return self.eq(key, None)
     def in_(self, key, values): self.filters.append(lambda row: row.get(key) in values); return self
     def update(self, payload): self.action, self.payload = "update", payload; return self
+    def delete(self): self.action = "delete"; return self
     def upsert(self, payload, on_conflict, ignore_duplicates):
         self.action, self.payload, self.conflict = "upsert", payload, on_conflict
         assert ignore_duplicates
@@ -76,6 +77,10 @@ class Query:
             hook, self.db.before_update = self.db.before_update, None
             hook(self.db)
         selected = [row for row in table if all(predicate(row) for predicate in self.filters)]
+        if self.action == "delete":
+            removed = [deepcopy(row) for row in selected]
+            self.db.tables[self.table] = [row for row in table if row not in selected]
+            return SimpleNamespace(data=removed)
         if self.action == "update":
             for row in selected:
                 row.update(self.payload)
@@ -210,3 +215,64 @@ class ReconciliationTests(unittest.TestCase):
         service.resolve(self.db, OWNER, other, proposal["id"], proposal["token"], "accept", None, "fictional@example.com")
         self.assertTrue(any(item["field_name"] == "email" and item["value"] == "contact@example.com" for item in service.trusted_items(self.db, OWNER, None, "fictional@example.com")))
         self.assertEqual(service.review_document(self.db, OWNER, other, "fictional@example.com")["suggestions"][0]["state"], "matching")
+
+    def test_manual_singleton_edit_update_delete_and_history_isolation(self):
+        saved = service.save_manual_singleton(self.db, OWNER, "blood_group", "o positive")
+        self.assertEqual(saved["value"], "O+")
+        # Matches future extracted document automatically
+        doc = self.db.document({"blood_group": "O+"})
+        self.assertEqual(self.proposals(doc)["blood_group"]["state"], "matching")
+        # Manual correction archives old value into history and becomes trusted
+        updated = service.save_manual_singleton(self.db, OWNER, "blood_group", "AB-")
+        self.assertEqual(updated["value"], "AB-")
+        self.assertEqual(self.proposals(doc)["blood_group"]["state"], "historical")
+        items = service.trusted_items(self.db, OWNER, None)
+        self.assertIn(("blood_group", "AB-", False), {(i["field_name"], i["value"], i["historical"]) for i in items})
+        self.assertIn(("blood_group", "O+", True), {(i["field_name"], i["value"], i["historical"]) for i in items})
+        # Rejects invalid values and blocks foreign account edits
+        with self.assertRaises(service.InvalidValue):
+            service.save_manual_singleton(self.db, OWNER, "blood_group", "INVALID")
+        with self.assertRaises(DocumentNotFound):
+            service.update_trusted_item(self.db, OTHER, updated["id"], "A+")
+        with self.assertRaises(DocumentNotFound):
+            service.delete_trusted_item(self.db, OTHER, updated["id"])
+        # Family isolation
+        fam_saved = service.save_manual_singleton(self.db, OWNER, "blood_group", "B+", FAMILY)
+        self.assertEqual(fam_saved["value"], "B+")
+        self.assertTrue(any(i["value"] == "AB-" and not i["historical"] for i in service.trusted_items(self.db, OWNER, None)))
+        # Delete moves singleton to history and survives cleanly
+        service.delete_trusted_item(self.db, OWNER, updated["id"])
+        self.assertFalse(any(i["id"] == updated["id"] and not i["historical"] for i in service.trusted_items(self.db, OWNER, None)))
+        self.assertTrue(any(i["value"] == "AB-" and i["historical"] for i in service.trusted_items(self.db, OWNER, None)))
+
+    def test_edit_and_delete_additional_record_deduplicates(self):
+        doc1 = self.db.document({"account_number": "000012345678", "bank_name": "First Bank"})
+        doc2 = self.db.document({"account_number": "000098765432", "bank_name": "First Bank"})
+        self.decide(self.proposals(doc1)["account_number"])
+        self.decide(self.proposals(doc2)["account_number"])
+        self.db.delete_document(doc1)
+        self.db.delete_document(doc2)
+        records = [i for i in service.trusted_items(self.db, OWNER, None) if not i["historical"]]
+        self.assertEqual(len(records), 2)
+        # Editing second record to match first deduplicates instead of storing duplicates
+        service.update_trusted_item(self.db, OWNER, records[1]["id"], "0000-1234-5678", "First Bank")
+        after = [i for i in service.trusted_items(self.db, OWNER, None) if not i["historical"]]
+        self.assertEqual(len(after), 1)
+        service.delete_trusted_item(self.db, OWNER, after[0]["id"])
+        self.assertEqual([i for i in service.trusted_items(self.db, OWNER, None) if not i["historical"]], [])
+
+    def test_full_name_matching_handles_honorifics_punctuation_and_missing_normalized_value(self):
+        # Accepted full_name on profile is "Fictional Person".
+        for variant in ("Mr. Fictional Person", "Ms. Fictional Person", "Dr. FICTIONAL  PERSON", "Shri Fictional, Person"):
+            with self.subTest(variant=variant):
+                doc = self.db.document({"full_name": variant})
+                self.assertEqual(self.proposals(doc)["full_name"]["state"], "matching")
+        # Pending row stored without normalized_value still matches accepted profile name.
+        unnormalized = self.db.document({"full_name": "Fictional Person"})
+        row = next(r for r in self.db.tables["document_fields"] if r["document_id"] == unnormalized and r["field_name"] == "full_name")
+        row["normalized_value"] = None
+        row["confidence_score"] = 0.9
+        self.assertEqual(self.proposals(unnormalized)["full_name"]["state"], "matching")
+        # Genuine name difference still conflicts under Needs Review.
+        different = self.db.document({"full_name": "Fictional Q Person"})
+        self.assertEqual(self.proposals(different)["full_name"]["state"], "conflict")

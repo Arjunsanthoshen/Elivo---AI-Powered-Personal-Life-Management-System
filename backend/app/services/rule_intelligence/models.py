@@ -1,7 +1,7 @@
 """Local analysis results. Evidence is always taken from an extracted page."""
 from dataclasses import dataclass, field
 
-ENGINE_VERSION = "1.2"
+ENGINE_VERSION = "1.6"
 
 
 @dataclass(frozen=True)

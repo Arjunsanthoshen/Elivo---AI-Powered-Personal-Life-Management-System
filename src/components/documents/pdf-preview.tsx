@@ -4,13 +4,14 @@ import { ThemedText } from '@/components/themed-text';
 import { useTheme } from '@/hooks/use-theme';
 import type { VaultFile } from './data';
 import { downloadLocalDocument, verifyDownloadSize } from './device-files';
+import { evictPdfCache, getCachedPdf, pdfCacheKey, setCachedPdf } from './pdf-cache';
 import PdfCanvas from './pdf-canvas';
 import { signedDocumentUrl } from './service';
 import { DocumentStatus } from './ui';
 
-const CHUNK_SIZE = 1024 * 1024;
+const CHUNK_SIZE = 256 * 1024;
 
-function PdfLoadingBar({ percent, onComplete }: { percent: number; onComplete: () => void }) {
+function PdfLoadingBar({ percent }: { percent: number }) {
   const theme = useTheme();
   const [fill] = useState(() => new Animated.Value(0));
 
@@ -22,63 +23,104 @@ function PdfLoadingBar({ percent, onComplete }: { percent: number; onComplete: (
       useNativeDriver: Platform.OS !== 'web',
       isInteraction: false,
     });
-    animation.start(({ finished }) => { if (finished && percent === 100) onComplete(); });
+    animation.start();
     return () => animation.stop();
-  }, [fill, percent, onComplete]);
+  }, [fill, percent]);
 
-  return <View
-    accessibilityRole="progressbar"
-    accessibilityLabel="Loading PDF preview"
-    accessibilityState={{ busy: percent < 100 }}
-    accessibilityValue={{ min: 0, max: 100, now: percent }}
-    style={[styles.track, { backgroundColor: theme.divider }]}>
-    <Animated.View style={[styles.fill, { backgroundColor: theme.accent, transform: [{ scaleX: fill }] }]} />
-  </View>;
+  return (
+    <View
+      accessibilityRole="progressbar"
+      accessibilityLabel="Loading PDF preview"
+      accessibilityState={{ busy: percent < 100 }}
+      accessibilityValue={{ min: 0, max: 100, now: percent }}
+      style={[styles.track, { backgroundColor: theme.divider }]}>
+      <Animated.View style={[styles.fill, { backgroundColor: theme.accent, transform: [{ scaleX: fill }] }]} />
+    </View>
+  );
 }
 
 export function DocumentPdfPreview(props: { userId: string; file: VaultFile; zoom: boolean }) {
   const [attempt, setAttempt] = useState(0);
-  return <PdfPreviewAttempt key={`${props.userId}/${props.file.id}/${props.file.storage_path}/${attempt}`} {...props} retry={() => setAttempt(value => value + 1)} />;
+  const retry = () => {
+    evictPdfCache(props.userId, props.file.id);
+    setAttempt(value => value + 1);
+  };
+  return (
+    <PdfPreviewAttempt
+      key={`${props.userId}/${props.file.id}/${props.file.storage_path}/${attempt}`}
+      {...props}
+      retry={retry}
+    />
+  );
 }
 
-function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file: VaultFile; zoom: boolean; retry: () => void }) {
+function PdfPreviewAttempt({ userId, file, zoom, retry }: {
+  userId: string;
+  file: VaultFile;
+  zoom: boolean;
+  retry: () => void;
+}) {
   const theme = useTheme();
+  const cacheKey = pdfCacheKey(userId, file);
+  const initialCached = Platform.OS === 'web' ? undefined : getCachedPdf(cacheKey);
   const [url, setUrl] = useState<string>();
+  const [readyToRender, setReadyToRender] = useState(!!initialCached);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(false);
-  const [percent, setPercent] = useState(5);
+  const [percent, setPercent] = useState(initialCached ? 15 : 5);
   const { scale: density } = useWindowDimensions();
   const controller = useRef<AbortController | undefined>(undefined);
-  const contents = useRef<string | undefined>(undefined);
+  const contents = useRef<string | undefined>(initialCached?.encoded);
+  const cachedSize = useRef<number | undefined>(initialCached?.size);
   const { id, file_size_bytes, mime_type } = file;
 
   useEffect(() => {
     const abort = new AbortController();
     controller.current = abort;
+    if (Platform.OS !== 'web') {
+      const cached = getCachedPdf(cacheKey);
+      if (cached) {
+        contents.current = cached.encoded;
+        cachedSize.current = cached.size;
+        return () => {
+          abort.abort();
+          contents.current = undefined;
+          cachedSize.current = undefined;
+        };
+      }
+    }
     void signedDocumentUrl(userId, id).then(signed => {
       if (!abort.signal.aborted) {
         setPercent(current => Math.max(current, 12));
         setUrl(signed);
+        setReadyToRender(true);
       }
-    }, () => { if (!abort.signal.aborted) setError(true); });
-    return () => { abort.abort(); contents.current = undefined; };
-  }, [userId, id]);
+    }, () => {
+      if (!abort.signal.aborted) setError(true);
+    });
+    return () => {
+      abort.abort();
+      contents.current = undefined;
+      cachedSize.current = undefined;
+    };
+  }, [userId, id, cacheKey]);
 
   const reportProgress = useCallback(async (phase: 'transfer' | 'parse' | 'page', bytes = 0, total = 0) => {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted) return;
     // Stage-based progress combines completed milestones with measured bytes.
-    // Keep it monotonic even if direct loading falls back to the native path.
     const fraction = total > 0 ? Math.min(1, Math.max(0, bytes / total)) : 0;
     const next = phase === 'page' ? 95 : phase === 'parse' ? 90 : 15 + Math.round(70 * fraction);
     setPercent(current => Math.max(current, next));
   }, []);
 
-  // File-origin DOM runtimes may block cross-origin requests. Keep the original
-  // owner-scoped native transfer available without enabling universal file access.
   const prepareLocal = useCallback(async () => {
     const signal = controller.current?.signal;
-    if (!url || !signal || signal.aborted) throw new Error('PDF unavailable.');
+    if (!signal || signal.aborted) throw new Error('PDF unavailable.');
+    if (contents.current && cachedSize.current) {
+      return { encodedLength: contents.current.length, size: cachedSize.current, chunkSize: CHUNK_SIZE };
+    }
+    if (!url) throw new Error('PDF unavailable.');
     await reportProgress('transfer');
     if (signal.aborted) throw new Error('PDF unavailable.');
     let encoded: string;
@@ -108,65 +150,84 @@ function PdfPreviewAttempt({ userId, file, zoom, retry }: { userId: string; file
         if (signal.aborted) throw new Error('PDF unavailable.');
         size = local.size;
         encoded = await local.base64();
+      } finally {
+        if (local.exists) local.delete();
       }
-      finally { if (local.exists) local.delete(); }
     }
     if (!encoded || signal.aborted) throw new Error('PDF unavailable.');
     contents.current = encoded;
+    cachedSize.current = size;
+    if (Platform.OS !== 'web') {
+      setCachedPdf(cacheKey, encoded, size);
+    }
     await reportProgress('transfer', size, size);
     if (signal.aborted) throw new Error('PDF unavailable.');
     return { encodedLength: encoded.length, size, chunkSize: CHUNK_SIZE };
-  }, [url, file_size_bytes, mime_type, reportProgress]);
+  }, [url, file_size_bytes, mime_type, reportProgress, cacheKey]);
+
   const readChunk = useCallback(async (offset: number) => {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted) return '';
     return contents.current?.slice(offset, offset + CHUNK_SIZE) ?? '';
   }, []);
+
   const ready = useCallback(async () => {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted) return;
     contents.current = undefined;
+    cachedSize.current = undefined;
     setPercent(100);
+    setLoaded(true);
   }, []);
-  const complete = useCallback(() => {
-    const signal = controller.current?.signal;
-    if (signal && !signal.aborted) setLoaded(true);
-  }, []);
+
   const failed = useCallback(async () => {
     const abort = controller.current;
     if (!abort || abort.signal.aborted) return;
     abort.abort();
     contents.current = undefined;
+    cachedSize.current = undefined;
     setError(true);
   }, []);
-  useEffect(() => {
-    if (!url || loaded || error) return;
-    const timeout = setTimeout(() => void failed(), 90_000);
-    return () => clearTimeout(timeout);
-  }, [url, loaded, error, failed]);
 
-  return <View style={styles.area}>
-    {url && !error && <PdfCanvas
-      url={url} expectedSize={file_size_bytes ?? 0} density={density} prepareLocal={prepareLocal} readChunk={readChunk}
-      onProgress={reportProgress} onReady={ready} onFailure={failed} zoom={zoom}
-      background={theme.backgroundElement} color={theme.text} accent={theme.accent}
-      dom={{
-        // Expo SDK 58's native DOM bridge resolves view tags asynchronously.
-        // Its Android mount/unmount race can reject internal prop/action sends.
-        useExpoDOMWebView: Platform.OS !== 'android',
-        style: { flex: 1 }, webviewDebuggingEnabled: false,
-        onContentProcessDidTerminate: () => void failed(),
-        onRenderProcessGone: () => void failed(),
-      }}
-    />}
-    {!loaded && !error && <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center, { backgroundColor: theme.backgroundElement, gap: 12, padding: 24 }]}>
-      <ThemedText type="smallBold" style={{ textAlign: 'center' }}>Loading PDF…</ThemedText>
-      <PdfLoadingBar percent={percent} onComplete={complete} />
-    </View>}
-    {error && <View style={[styles.center, { flex: 1, padding: 16 }]}>
-      <DocumentStatus error="The PDF could not be previewed. Try again or open the document." retry={retry} />
-    </View>}
-  </View>;
+  useEffect(() => {
+    if (loaded || error) return;
+    const timeout = setTimeout(() => void failed(), 60_000);
+    return () => clearTimeout(timeout);
+  }, [loaded, error, failed]);
+
+  return (
+    <View style={styles.area}>
+      {readyToRender && !error && (
+        <PdfCanvas
+          url={url}
+          expectedSize={file_size_bytes ?? 0}
+          density={density}
+          prepareLocal={prepareLocal}
+          readChunk={readChunk}
+          onProgress={reportProgress}
+          onReady={ready}
+          onFailure={failed}
+          zoom={zoom}
+          background={theme.backgroundElement}
+          color={theme.text}
+          accent={theme.accent}
+        />
+      )}
+      {!loaded && !error && (
+        <View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, styles.center, { backgroundColor: theme.backgroundElement, gap: 12, padding: 24 }]}>
+          <ThemedText type="smallBold" style={{ textAlign: 'center' }}>Loading PDF…</ThemedText>
+          <PdfLoadingBar percent={percent} />
+        </View>
+      )}
+      {error && (
+        <View style={[styles.center, { flex: 1, padding: 16 }]}>
+          <DocumentStatus error="The PDF could not be previewed. Try again or open the document." retry={retry} />
+        </View>
+      )}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({

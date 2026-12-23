@@ -141,3 +141,104 @@ test('specific identifier and subtype rows do not become personal profile sugges
   assert.match(calls[0].url.searchParams.get('field_name'), /full_name/);
   assert.doesNotMatch(calls[0].url.searchParams.get('field_name'), /document_subtype|driving_licence_number|document_number/);
 });
+
+test('predefined fields are excluded from Additional Information and validated cleanly', () => {
+  const recSrc = fs.readFileSync(path.join(__dirname, '../src/components/profile/reconciliation.ts'), 'utf8');
+  const recOut = ts.transpileModule(recSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const rec = {};
+  new Function('require', 'exports', recOut)((name) => {
+    if (name === '@/lib/api-url') return { API_BASE_URL: 'https://api.example' };
+    if (name === '@/lib/supabase') return { supabase: { auth: { getSession: async () => ({}) } } };
+    throw new Error(name);
+  }, rec);
+
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'blood_group', historical: false }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'gender', historical: false }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'aadhaar_number', historical: false }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'pan_number', historical: false }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'full_name', historical: false }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'degree', historical: false }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'account_number', historical: true }), false);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'account_number', historical: false }), true);
+  assert.equal(rec.isAdditionalInfoItem({ field_name: 'policy_number', historical: false }), true);
+
+  const fieldsSrc = fs.readFileSync(path.join(__dirname, '../src/components/profile/fields.ts'), 'utf8');
+  const fieldsOut = ts.transpileModule(fieldsSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const fields = {};
+  new Function('require', 'exports', fieldsOut)((name) => {
+    if (name === '@/auth/validation') return { emailError: () => undefined };
+    if (name === '@/lib/date') return dateUtils;
+    throw new Error(name);
+  }, fields);
+
+  assert.equal(fields.validate('blood_group', 'O+'), undefined);
+  assert.match(fields.validate('blood_group', 'Z+'), /blood group/i);
+  assert.equal(fields.validate('gender', 'Female'), undefined);
+  assert.match(fields.validate('gender', 'Unknown'), /Male, Female/i);
+  assert.equal(fields.validate('pan_number', 'ABCDE1234F'), undefined);
+  assert.match(fields.validate('pan_number', '12345'), /PAN/i);
+  assert.equal(fields.validate('aadhaar_number', '2345 6789 0123'), undefined);
+  assert.match(fields.validate('aadhaar_number', '1234'), /12-digit/i);
+});
+
+test('TrustedItems renders editable Additional Information and separate collapsed History without duplicates', () => {
+  const recSrc = fs.readFileSync(path.join(__dirname, '../src/components/profile/reconciliation.ts'), 'utf8');
+  const recOut = ts.transpileModule(recSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const rec = {};
+  new Function('require', 'exports', recOut)((name) => {
+    if (name === '@/lib/api-url') return { API_BASE_URL: 'https://api.example' };
+    if (name === '@/lib/supabase') return { supabase: { auth: { getSession: async () => ({}) } } };
+    throw new Error(name);
+  }, rec);
+
+  const items = [
+    { id: 'bg', field_name: 'blood_group', value: 'O+', context: null, historical: false },
+    { id: 'acc', field_name: 'account_number', value: '000012345678', context: 'Example Bank', historical: false },
+    { id: 'old', field_name: 'city', value: 'Pune', context: null, historical: true },
+  ];
+  const stateValues = [items, false, 0, false, null, '', '', false, undefined, null];
+  let idx = 0;
+  const src = fs.readFileSync(path.join(__dirname, '../src/components/profile/trusted-items.tsx'), 'utf8');
+  const out = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const mod = {};
+  new Function('require', 'exports', out)((name) => {
+    if (name.startsWith('@/assets/')) return 1;
+    if (name === 'react') return { useState: () => [stateValues[idx++], () => {}], useCallback: cb => cb };
+    if (name === 'react/jsx-runtime') return require('react/jsx-runtime');
+    if (name === 'expo-router') return { useFocusEffect: () => {} };
+    if (name === 'react-native') return { Pressable: 'Pressable', View: 'View' };
+    if (name === '@/auth/session') return { useSession: () => ({ session: { user: { id: 'owner-a' } } }) };
+    if (name === '@/components/button') return { Button: 'Button' };
+    if (name === '@/components/dashboard/controls') return { Dialog: 'Dialog', Glyph: 'Glyph' };
+    if (name === '@/components/documents/data') return { formatDocumentFieldLabel: s => s, isDateDocumentField: () => false };
+    if (name === '@/components/form-input') return { FormInput: 'FormInput' };
+    if (name === '@/components/themed-text') return { ThemedText: 'ThemedText' };
+    if (name === '@/constants/theme') return { Typography: { link: {} } };
+    if (name === '@/hooks/use-card-style') return { useCardStyle: () => ({}) };
+    if (name === '@/hooks/use-theme') return { useTheme: () => ({ divider: '#ccc', accent: '#076', textSecondary: '#666' }) };
+    if (name === '@/lib/date') return dateUtils;
+    if (name === './reconciliation') return rec;
+    throw new Error(name);
+  }, mod);
+
+  const tree = mod.TrustedItems({});
+  const text = [];
+  const labels = [];
+  const walk = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') { text.push(String(node)); return; }
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (node.props?.accessibilityLabel) labels.push(node.props.accessibilityLabel);
+    if (node.props?.children !== undefined) walk(node.props.children);
+  };
+  walk(tree);
+  const joined = text.join(' | ');
+  assert.match(joined, /Additional Information/);
+  assert.doesNotMatch(joined, /Accepted Document Information/);
+  assert.doesNotMatch(joined, /O\+/);
+  assert.match(joined, /000012345678/);
+  assert.match(joined, /History \(\s*\|\s*1\s*\|\s*\)/);
+  assert.doesNotMatch(joined, /Pune/);
+  assert.ok(labels.includes('Edit account_number'));
+  assert.ok(labels.includes('Remove account_number'));
+});

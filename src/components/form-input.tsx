@@ -7,7 +7,7 @@ import { useAppearance, useTheme } from '@/hooks/use-theme';
 
 type Props = ComponentProps<typeof TextInput> & {
   label: string;
-  icon: number;
+  icon?: number;
   error?: string;
 };
 
@@ -20,8 +20,8 @@ export function FormInput({ label, icon, error, secureTextEntry, ...props }: Pro
 
   return (
     <View>
-      <View style={[styles.field, { borderColor, backgroundColor: theme.input }]}>
-        <Image source={icon} tintColor={theme.placeholder} style={styles.icon} />
+      <View style={[styles.field, { borderColor, backgroundColor: theme.input, paddingLeft: icon ? Spacing.three : 2 }]}>
+        {icon !== undefined && <Image source={icon} tintColor={theme.placeholder} style={styles.icon} />}
         <TextInput
           accessibilityLabel={label}
           placeholder={label}

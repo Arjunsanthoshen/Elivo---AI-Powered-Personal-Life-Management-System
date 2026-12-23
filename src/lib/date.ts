@@ -191,3 +191,22 @@ export function areDatesEqual(a: string | null | undefined, b: string | null | u
   const normB = normalizeDate(b)?.value;
   return Boolean(normA && normB && normA === normB);
 }
+
+/** Preserve the selected local calendar day and clock time with its UTC offset. */
+export function localDateTimeWithOffset(day: string, time: string): string | null {
+  const parts = parseIsoDate(day);
+  const match = /^(\d{2}):(\d{2})$/.exec(time.trim());
+  if (!parts || !match) return null;
+  const hour = Number(match[1]), minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return null;
+  const local = new Date(0);
+  local.setFullYear(parts.year, parts.month - 1, parts.day);
+  local.setHours(hour, minute, 0, 0);
+  if (local.getFullYear() !== parts.year || local.getMonth() !== parts.month - 1 || local.getDate() !== parts.day
+    || local.getHours() !== hour || local.getMinutes() !== minute) return null;
+  const offset = -local.getTimezoneOffset();
+  const sign = offset < 0 ? '-' : '+';
+  const absolute = Math.abs(offset);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${day}T${pad(hour)}:${pad(minute)}:00${sign}${pad(Math.floor(absolute / 60))}:${pad(absolute % 60)}`;
+}
