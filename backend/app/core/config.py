@@ -15,6 +15,9 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    groq_api_key: str = ""
+    groq_model: str = ""
+    groq_extraction_enabled: bool = False
     health_gemini_mode: Literal["disabled", "synthetic", "paid"] = Field(
         "disabled", validation_alias=AliasChoices("HEALTH_GEMINI_MODE", "DOCUMENT_GEMINI_MODE"),
     )

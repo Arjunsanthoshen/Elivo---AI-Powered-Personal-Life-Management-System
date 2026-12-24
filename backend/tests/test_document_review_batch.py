@@ -157,3 +157,33 @@ class BatchTests(unittest.TestCase):
                           {**body, "changes": [{**body["changes"][0], "owner_user_id": OTHER}]}):
             with self.subTest(malformed=malformed), self.assertRaises(ValidationError):
                 BatchReview.model_validate(malformed)
+
+    def test_save_reports_persisted_profile_items_and_document_only_fields(self):
+        doc_id = self.db.document({
+            "permanent_address": "10 Fictional Road",
+            "city": "Mumbai",
+            "blood_group": "O+",
+            "driving_licence_number": "MH12 20200012345",
+            "document_number": "DOC-123",
+        })
+        doc, trusted, fields = reconciliation.document_review(self.db, OWNER, doc_id)
+        by_name = {row["field_name"]: row for row in fields}
+        body = {
+            "request_id": str(uuid4()),
+            "snapshot": batch.review_token(doc, trusted, fields),
+            "changes": [
+                {"field_id": by_name["permanent_address"]["id"], "action": "accept", "value": "10 Fictional Road"},
+                {"field_id": by_name["city"]["id"], "action": "accept", "value": "Mumbai", "replace": True},
+                {"field_id": by_name["blood_group"]["id"], "action": "accept", "value": "O+"},
+                {"field_id": by_name["driving_licence_number"]["id"], "action": "accept", "value": "MH12 20200012345"},
+                {"field_id": by_name["document_number"]["id"], "action": "accept", "value": "DOC-123"},
+            ],
+        }
+        rpc = Mock()
+        rpc.execute.return_value = SimpleNamespace(data={"saved": True, "replayed": False})
+        self.db.rpc = Mock(return_value=rpc)
+        result = batch.save(self.db, OWNER, doc_id, body)
+        self.assertTrue(result["saved"])
+        self.assertEqual(result["saved_profile_fields"], ["address_line", "city"])
+        self.assertEqual(result["saved_item_fields"], ["blood_group", "driving_licence_number"])
+        self.assertEqual(result["document_only_fields"], ["document_number"])

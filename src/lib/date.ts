@@ -89,7 +89,8 @@ export function normalizeDate(raw: string | null | undefined): NormalizedDate | 
     .replace(/(?<=\d)(?:st|nd|rd|th)\b/gi, '')
     .replace(/,/g, ' ')
     .trim()
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?\s+/i, '');
   if (!cleaned) return null;
 
   const numericMatch = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(cleaned);

@@ -2,6 +2,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { EmptyState } from '@/components/empty-state';
 import { useFamily } from '@/components/family/store';
 import { FamilyInfoCard, FamilyReminderCard, FamilyScreen, ProfileHeading, SimpleDetailModal } from '@/components/family/ui';
 import { memberAge, type FamilyReminder } from '@/components/family/data';
@@ -42,7 +43,16 @@ export default function FamilyMemberOverviewScreen() {
       </View>
       {reminders.slice(0, 2).map((item) => <FamilyReminderCard key={item.id} reminder={item} onPress={() => setReminder(item)} />)}
       <DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />
-      {!remoteLoading && !remoteError && !reminders.length && <ThemedText themeColor="textSecondary">No upcoming family reminders.</ThemedText>}
+      {!remoteLoading && !remoteError && !reminders.length && (
+        <EmptyState
+          ios="calendar"
+          icon="event"
+          title="No upcoming reminders"
+          description={`Add important dates for ${member.name} to track birthdays, events, or renewals.`}
+          actionLabel="Add Important Date"
+          onAction={() => router.push({ pathname: '/family/[id]/dates', params: { id: member.id } })}
+        />
+      )}
       <SimpleDetailModal visible={!!reminder} title={reminder?.title ?? ''} detail={reminder ? `${reminder.date}${reminder.detail ? `\n${reminder.detail}` : ''}` : ''} onClose={() => setReminder(null)} />
     </FamilyScreen>
   );

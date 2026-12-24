@@ -20,7 +20,8 @@ EXPIRY_FIELDS = frozenset({"expiry_date", "non_transport_valid_until", "transpor
 
 # Full dates with an explicit year only. Numeric ambiguity remains the
 # normalizer's responsibility.
-DATE_PATTERN = r"(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}(?:st|nd|rd|th)?[ ./-]+[A-Za-z]{3,9}[ ,./-]+\d{4}|[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4})"
+WEEKDAY_PREFIX = r"(?:(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?,?\s+)"
+DATE_PATTERN = rf"(?:{WEEKDAY_PREFIX})?(?:\d{{4}}[./-]\d{{1,2}}[./-]\d{{1,2}}|\d{{1,2}}[./-]\d{{1,2}}[./-]\d{{4}}|\d{{1,2}}(?:st|nd|rd|th)?[ ./-]+[A-Za-z]{{3,9}}[ ,./-]+\d{{4}}|[A-Za-z]{{3,9}}\s+\d{{1,2}}(?:st|nd|rd|th)?[,]?\s+\d{{4}})"
 TIME_PATTERN = r"\d{1,2}[:.]\d{2}(?:\s*[AP]\.?M\.?)?(?:\s*(?:hrs?|hours?))?"
 # Explicit activity words permit contextual date extraction on unfamiliar forms.
 EVENT_CONTEXT = r"(?<!\w)(?:appointment|interview|meeting|workshop|webinar|conference|training|seminar|hearing|exam(?:ination)?|assessment|vaccination|checkup|consultation|delivery|event|session|reservation|ceremony|orientation|registration|submission|renewal|payment|journey)(?!\w)"

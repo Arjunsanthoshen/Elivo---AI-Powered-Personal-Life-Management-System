@@ -150,6 +150,11 @@ test('TypeScript normalizeDate matches Python backend normalize_date across all 
     '17 December 2026',
     'Dec 17, 2026',
     '1st January 2026',
+    'Wed 30 DEC 2026',
+    'Wed, 30 Dec 2026',
+    'Wednesday 30 December 2026',
+    'Thu. 03 Sept 2026',
+    'Wed 31 Feb 2026',
     '01/02/25',
     'not-a-date',
   ];

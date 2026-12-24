@@ -4,6 +4,7 @@ import { ActivityIndicator, Keyboard, Platform, Pressable, View } from 'react-na
 import { useSession } from '@/auth/session';
 import { Button } from '@/components/button';
 import { Dialog, Glyph } from '@/components/dashboard/controls';
+import { EmptyState } from '@/components/empty-state';
 import { categoryCounts, filterFiles, filters, groupFor, primaryFilters, sorts, type Filter, type Sort, type VaultFile } from '@/components/documents/data';
 import { shareDocumentFiles } from '@/components/documents/device-files';
 import { CategoryFilterSheet } from '@/components/documents/filter-sheet';
@@ -482,20 +483,31 @@ export default function DocumentList() {
           }}
         />
       ))}
-      {!loading && !error && !searching && !results.length && <View style={[card, { alignItems: 'center', padding: 24, gap: Spacing.two }]} accessibilityLiveRegion="polite">
-        <Icon name="file" size={36} color="textSecondary" />
-        <ThemedText style={Typography.heading}>{files.length ? 'No matching documents' : 'No documents yet'}</ThemedText>
-        <ThemedText themeColor="textSecondary" style={[Typography.caption, { textAlign: 'center' }]}>
-          {files.length
-            ? search.trim()
-              ? `No documents matched “${search.trim()}”.`
-              : 'Try another search or category.'
-            : 'Add a PDF or image using the plus button.'}
-        </ThemedText>
-        {!!search.trim() && (
-          <Button label="Clear search" variant="outline" onPress={() => setSearch('')} />
-        )}
-      </View>}
+      {!loading && !error && !searching && !results.length && (
+        files.length ? (
+          <EmptyState
+            ios="magnifyingglass"
+            icon="search"
+            title="No matching documents"
+            description={search.trim() ? `No documents matched “${search.trim()}”.` : 'Try another search or category.'}
+            actionLabel={search.trim() ? 'Clear search' : 'Show all documents'}
+            onAction={() => {
+              if (search.trim()) setSearch('');
+              else setFilter('All');
+            }}
+          />
+        ) : (
+          <EmptyState
+            ios="doc.text"
+            icon="description"
+            title="No documents yet"
+            description="Upload PDFs or photos to keep them organised and searchable."
+            actionLabel="Upload Document"
+            actionVariant="primary"
+            onAction={upload}
+          />
+        )
+      )}
     </View>
     <CategoryFilterSheet
       visible={filterOpen}

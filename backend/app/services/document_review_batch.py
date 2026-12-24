@@ -173,8 +173,6 @@ def prepare(document, trusted, fields, body, now=None):
                 errors[field_id] = "Two fields propose different values for the same profile detail. Remove or correct one."
                 continue
             targets[name] = key
-            if proposal["state"] == "historical" and key == reconciliation.canonical(name, proposal["value"]) and not change.get("replace"):
-                continue
             if current and current.strip() and key != current_key and not change.get("replace"):
                 errors[field_id] = "Choose Keep existing or Use edited value to resolve this conflict."
                 continue
@@ -261,4 +259,26 @@ def save(client, owner, document_id, body, account_email=None, now=None):
     result = client.rpc("save_document_review", {"p_document_id": document_id, "p_plan": plan}).execute().data
     if not isinstance(result, dict) or result.get("saved") is not True:
         raise RuntimeError("Database did not confirm atomic review save")
-    return result
+    if result.get("replayed") is True:
+        return result
+    current_cat = reconciliation.category(reconciliation.CURRENT_CATEGORY, trusted.family_id)
+    by_id = {row["id"]: row for row in public_fields(fields) if row["field_name"] not in CLASSIFICATION}
+    saved_profile_fields = sorted(plan["profile_patch"].keys())
+    saved_item_fields = sorted({
+        change["row"]["label"]
+        for change in plan["item_changes"]
+        if change["row"]["category"] == current_cat
+    })
+    document_only_fields = sorted({
+        by_id[str(change["field_id"])]["field_name"]
+        for change in body["changes"]
+        if change["action"] == "accept"
+        and str(change["field_id"]) in by_id
+        and reconciliation.compare(trusted, document, by_id[str(change["field_id"])], fields) is None
+    })
+    return {
+        **result,
+        "saved_profile_fields": saved_profile_fields,
+        "saved_item_fields": saved_item_fields,
+        "document_only_fields": document_only_fields,
+    }

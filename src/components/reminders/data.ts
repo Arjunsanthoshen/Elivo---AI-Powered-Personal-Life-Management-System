@@ -5,6 +5,31 @@ const dayMs = 86400000;
 export function dayNumber(year: number, month: number, date: number) {
   return Date.UTC(year, month, date) / dayMs;
 }
+export function dayNumberFromIso(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const candidate = new Date(Date.UTC(year, month - 1, date));
+  if (candidate.getUTCFullYear() !== year || candidate.getUTCMonth() !== month - 1 || candidate.getUTCDate() !== date) {
+    return null;
+  }
+  return candidate.getTime() / dayMs;
+}
+export function dayNumberInTimeZone(date: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = Number(parts.find(part => part.type === 'year')?.value);
+  const month = Number(parts.find(part => part.type === 'month')?.value);
+  const day = Number(parts.find(part => part.type === 'day')?.value);
+  return dayNumber(year, month - 1, day);
+}
 export function today() {
   const now = new Date();
   return dayNumber(now.getFullYear(), now.getMonth(), now.getDate());
@@ -50,20 +75,34 @@ export function reminderDuplicateKey(title: string, due: number, familyProfileId
 export function newReminder(day: number): Reminder {
   return { id: '', title: '', due: day, icon: 'date', timing: timings[1], notes: '', completed: false };
 }
+export function dueCountdownLabel(due: number, referenceDay: number, completed = false): string {
+  if (completed) return 'Completed';
+  const days = Math.round(due - referenceDay);
+  if (days === 0) return 'Due today';
+  if (days === 1) return 'Due in 1 day';
+  if (days > 1) return `Due in ${days} days`;
+  if (days === -1) return 'Overdue by 1 day';
+  return `Overdue by ${Math.abs(days)} days`;
+}
+
 export function groupReminders(items: Reminder[], completed: boolean, day: number) {
   const groups = new Map<string, Reminder[]>();
   const sorted = items.filter((item) => item.completed === completed).sort((a, b) => a.due - b.due);
   for (const item of sorted) {
-    const days = item.due - day;
+    const days = Math.round(item.due - day);
     const label = completed
       ? 'Completed'
       : days < 0
         ? 'Overdue'
-        : days <= 14
-          ? 'Due in 14 Days'
-          : days <= 30
-            ? 'Due in 30 Days'
-            : 'Due Later';
+        : days === 0
+          ? 'Due Today'
+          : days === 1
+            ? 'Due Tomorrow'
+            : days <= 14
+              ? 'Next 14 Days'
+              : days <= 30
+                ? 'Next 30 Days'
+                : 'Due Later';
     const group = groups.get(label);
     if (group) group.push(item);
     else groups.set(label, [item]);

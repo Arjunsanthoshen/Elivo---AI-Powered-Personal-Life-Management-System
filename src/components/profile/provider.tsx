@@ -8,6 +8,8 @@ type State = {
   profile: Resource<ProfileValues>;
   education: Resource<Education[]>;
   trustedItems: TrustedItem[];
+  trustedLoading: boolean;
+  trustedError?: string;
   singletons: Partial<Record<PredefinedSingletonField, string>>;
   email: string;
   saving: boolean;
@@ -23,40 +25,55 @@ export function ProfileProvider({ user, children }: PropsWithChildren<{ user: Us
   const [profile, setProfile] = useState<Resource<ProfileValues>>({ loading: true });
   const [education, setEducation] = useState<Resource<Education[]>>({ loading: true });
   const [trustedItems, setTrustedItems] = useState<TrustedItem[]>([]);
+  const [trustedLoading, setTrustedLoading] = useState(true);
+  const [trustedError, setTrustedError] = useState<string>();
   const [profileAttempt, setProfileAttempt] = useState(0);
   const [educationAttempt, setEducationAttempt] = useState(0);
   const [trustedAttempt, setTrustedAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const active = useRef(false);
-  const initialUser = useRef(user);
+  const userRef = useRef(user);
+  useEffect(() => { userRef.current = user; }, [user]);
+  const userId = user.id;
 
   useEffect(() => {
     let current = true;
-    void loadProfile(initialUser.current).then(
+    void loadProfile(userRef.current).then(
       (data) => { if (current) setProfile({ data, loading: false }); },
       () => { if (current) setProfile({ loading: false, error: 'Couldn’t load your profile. Check your connection and try again.' }); },
     );
     return () => { current = false; };
-  }, [profileAttempt]);
+  }, [userId, profileAttempt]);
 
   useEffect(() => {
     let current = true;
-    void loadEducation(initialUser.current.id).then(
+    void loadEducation(userId).then(
       (data) => { if (current) setEducation({ data, loading: false }); },
       () => { if (current) setEducation({ loading: false, error: 'Couldn’t load your education details. Try again.' }); },
     );
     return () => { current = false; };
-  }, [educationAttempt]);
+  }, [userId, educationAttempt]);
 
   useEffect(() => {
     let current = true;
-    void loadTrustedItems(initialUser.current.id).then(
-      (data) => { if (current) setTrustedItems(data); },
-      () => { /* Keep core Supabase profile usable if backend is offline. */ },
+    void loadTrustedItems(userId).then(
+      (data) => {
+        if (current) {
+          setTrustedItems(data);
+          setTrustedError(undefined);
+          setTrustedLoading(false);
+        }
+      },
+      (err) => {
+        if (current) {
+          setTrustedError(err instanceof Error && err.message ? err.message : 'Couldn’t load saved profile details from the backend. Retry when connected.');
+          setTrustedLoading(false);
+        }
+      },
     );
     return () => { current = false; };
-  }, [trustedAttempt]);
+  }, [userId, trustedAttempt]);
 
   const singletons = useMemo(() => {
     const map: Partial<Record<PredefinedSingletonField, string>> = {};
@@ -96,7 +113,7 @@ export function ProfileProvider({ user, children }: PropsWithChildren<{ user: Us
 
   return (
     <Context.Provider value={{
-      profile, education, trustedItems, singletons, email: user.email ?? '', saving, reload,
+      profile, education, trustedItems, trustedLoading, trustedError, singletons, email: user.email ?? '', saving, reload,
       retry: () => {
         if (busy.current) return;
         if (profile.error) {
@@ -107,6 +124,8 @@ export function ProfileProvider({ user, children }: PropsWithChildren<{ user: Us
           setEducation({ loading: true });
           setEducationAttempt((value) => value + 1);
         }
+        setTrustedLoading(true);
+        setTrustedError(undefined);
         setTrustedAttempt((value) => value + 1);
       },
       save: (patch) => performSave(async () => {
@@ -125,11 +144,25 @@ export function ProfileProvider({ user, children }: PropsWithChildren<{ user: Us
       saveSingletons: (patch) => performSave(async () => {
         const entries = Object.entries(patch) as [PredefinedSingletonField, string][];
         if (!entries.length) return;
-        for (const [field, value] of entries) {
-          await saveTrustedSingleton(user.id, field, value);
+        let saveError: unknown;
+        try {
+          for (const [field, value] of entries) {
+            await saveTrustedSingleton(user.id, field, value);
+          }
+        } catch (err) {
+          saveError = err;
+        } finally {
+          try {
+            const refreshed = await loadTrustedItems(user.id);
+            if (active.current) {
+              setTrustedItems(refreshed);
+              setTrustedError(undefined);
+            }
+          } catch {
+            if (active.current) setTrustedError('Couldn’t refresh saved profile details.');
+          }
         }
-        const refreshed = await loadTrustedItems(user.id);
-        if (active.current) setTrustedItems(refreshed);
+        if (saveError) throw saveError;
       }),
     }}>
       {children}

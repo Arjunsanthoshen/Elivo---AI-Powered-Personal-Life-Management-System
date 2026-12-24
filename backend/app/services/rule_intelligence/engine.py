@@ -10,6 +10,7 @@ from .catalog import DOCUMENT_RULES, FIELD_RULES, LAB_ALIASES, DocumentRule, Fie
 from .models import Analysis, Classification, Conflict, Field, Source
 from .normalization import clean, money_parts, normalize, location_key
 from .deadlines import DEADLINE_LABELS, DATE_PATTERN, TIME_PATTERN, EVENT_CONTEXT, HISTORICAL_CONTEXT
+from .indian_documents import parse_indian_document
 
 MAX_TEXT_CHARS = 1_000_000
 MIN_CLASS_SCORE = 5
@@ -239,9 +240,9 @@ class Extractor:
 
     def add(self, rule: FieldRule, value: str, page: ExtractedPage, evidence: str,
             confidence: float, section: str | None = None, qualifier: str | None = None,
-            header: str | None = None) -> None:
+            header: str | None = None, evidence_transform: bool = False) -> None:
         value = value.strip(" \t\n:;|")
-        if not value or value not in evidence:
+        if not value or (not evidence_transform and value not in evidence):
             return
         validation = normalize(rule.kind, value)
         if validation is None:
@@ -249,6 +250,8 @@ class Extractor:
         name = rule.name
         if name == "date_of_birth" and validation.value and date.fromisoformat(validation.value) > date.today():
             return
+        if section and self.subtype == "admit_card" and section == "exam_centre" and name == "institution":
+            name = "exam_centre"
         if section and name in PARTY_FIELDS:
             if section in {"patient", "applicant", "account holder"}:
                 pass
@@ -379,6 +382,9 @@ class Extractor:
         lines = page.text.splitlines()
         section = None
         self.section_evidence = None
+        admit_centre_section = re.compile(r"^(?:exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|centre|center|venue)\s+(?:details|information|address)\s*:?$", re.I)
+        admit_centre_bare = re.compile(r"^(?:exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|centre|center|venue)\s*:?$", re.I)
+        admit_reset_section = re.compile(r"^(?:candidate|student|applicant|personal|academic|course|college|institution|exam(?:ination)?\s+(?:schedule|details|timetable))(?:['’]s)?(?:\s+(?:details|information|profile))?\s*:?$", re.I)
         index = 0
         while index < len(lines):
             line = lines[index]
@@ -386,6 +392,20 @@ class Extractor:
             if not stripped:
                 index += 1
                 continue
+            if self.subtype == "admit_card":
+                next_non_empty = next((lines[j].strip() for j in range(index + 1, len(lines)) if lines[j].strip()), "")
+                if admit_centre_section.fullmatch(stripped) or (
+                    admit_centre_bare.fullmatch(stripped) and bool(re.match(r"^.{1,40}[:：=]", next_non_empty))
+                ):
+                    self.section_evidence = line
+                    section = "exam_centre"
+                    index += 1
+                    continue
+                if section == "exam_centre" and admit_reset_section.fullmatch(stripped):
+                    self.section_evidence = None
+                    section = None
+                    index += 1
+                    continue
             heading = SECTION.fullmatch(stripped)
             if heading:
                 self.section_evidence = line
@@ -442,6 +462,10 @@ class Extractor:
                     if rule and rule.kind not in {"text", "name", "address"}:
                         self.add(rule, stripped[prefix.end():], page, line, 0.82, section)
             index += 1
+        for observation in parse_indian_document(self.subtype, page):
+            self.add(FieldRule(observation.field_name, (), observation.kind), observation.value,
+                     page, observation.evidence, observation.confidence, qualifier=observation.qualifier,
+                     evidence_transform=observation.transformed)
         self.contextual(page)
 
     def continuation(self, lines: list[str], start: int, rule: FieldRule, value: str) -> tuple[str, int]:
@@ -612,15 +636,50 @@ class Extractor:
             # Admit cards and hall tickets often place the college/university
             # name as a standalone header line with no explicit label.
             if not any(c.field_name == "institution" and any(s.page_number == page.page_number for s in c.sources) for c in self.candidates):
-                non_empty = [line for line in page.text.splitlines() if line.strip()][:6]
-                for line in non_empty:
+                excluded_values = {
+                    alias_key(c.normalized_value or c.field_value)
+                    for c in self.candidates
+                    if c.field_name in {"exam_centre", "exam_authority"}
+                    and any(s.page_number == page.page_number for s in c.sources)
+                }
+                non_empty = [line for line in page.text.splitlines() if line.strip()][:8 if self.subtype == "admit_card" else 6]
+                authority_or_centre_label = re.compile(
+                    r"^(?:exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|centre\s+name|center\s+name|venue|conducting\s+body|examining\s+body|examination\s+authority|examining\s+authority|conducting\s+authority|affiliated\s+to|issuing\s+authority|issuing\s+institution|testing\s+agency|test\s+agency)(?:\s+(?:details|information))?\s*[:：-]?$",
+                    re.I,
+                )
+                admit_excluded = re.compile(
+                    r"\b(?:controller\s+of\s+examinations?|office\s+of(?:\s+the)?|department\s+of\s+examinations?|exam(?:ination)?\s+(?:wing|cell|section|branch|board|council|authority)|testing\s+agency|national\s+testing|state\s+testing|selection\s+commission|recruitment\s+board|directorate|ministry\s+of|government\s+of|govt\.?\s+of|board\s+of|council\s+(?:for|of)|entrance\s+(?:test|exam)|common\s+entrance|joint\s+entrance|admit\s*card|hall\s*ticket|admission\s+ticket|exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|must|should|please|instructions|signature|carry|allowed|prohibited|page\s+\d+)\b",
+                    re.I,
+                )
+                generic_excluded = re.compile(
+                    r"\b(?:admit\s*card|hall\s*ticket|admission\s+ticket|exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|must|should|please|instructions|signature|carry|allowed|prohibited|page\s+\d+)\b",
+                    re.I,
+                )
+                best: tuple[int, str, str] | None = None
+                for pos, line in enumerate(non_empty):
                     stripped = clean(line).strip(" |-–—")
-                    if (len(stripped) < 5 or len(stripped) > 100 or re.search(r"[:=;]", stripped)
-                            or not re.search(r"\b(?:university|college|institute|school|academy|polytechnic|vidyalaya|mahavidyalaya)\b", stripped, re.I)
-                            or re.search(r"\b(?:admit\s*card|hall\s*ticket|admission\s+ticket|exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|must|should|please|instructions|signature|carry|allowed|prohibited|page\s+\d+)\b", stripped, re.I)):
+                    if len(stripped) < 5 or len(stripped) > 100 or re.search(r"[:=;]", stripped):
                         continue
-                    self.add(FieldRule("institution", (), "text"), stripped, page, line, 0.80)
-                    break
+                    if alias_key(stripped) in excluded_values:
+                        continue
+                    if self.subtype == "admit_card" and pos > 0 and authority_or_centre_label.fullmatch(clean(non_empty[pos - 1]).strip()):
+                        continue
+                    has_college = bool(re.search(r"\b(?:college|institute|school|academy|polytechnic|vidyalaya|mahavidyalaya)\b", stripped, re.I))
+                    has_university = bool(re.search(r"\buniversity\b", stripped, re.I))
+                    if not (has_college or has_university):
+                        continue
+                    if self.subtype == "admit_card" and (has_university or re.search(
+                            r"\b(?:exam(?:ination)?\s+(?:centre|center|venue)|test\s+(?:centre|center)|conducting\s+body|examining\s+body|authority|testing\s+agency|board\s+of|council\s+of)\b", stripped, re.I)):
+                        continue
+                    if (admit_excluded if self.subtype == "admit_card" else generic_excluded).search(stripped):
+                        continue
+                    priority = 2 if has_college else 1
+                    if best is None or priority > best[0]:
+                        best = (priority, stripped, line)
+                    if priority == 2 and self.subtype != "admit_card":
+                        break
+                if best is not None:
+                    self.add(FieldRule("institution", (), "text"), best[1], page, best[2], 0.80)
         if self.subtype in {"aadhaar", "pan_card", "voter_id"}:
             # Only accept standalone fixed-format identifiers with a matching
             # subtype citation on the same page. Do not guess a number's role.
@@ -699,6 +758,18 @@ def analyze_pages(pages: list[ExtractedPage], *, document_rules: tuple[DocumentR
             if not any(candidate.field_name == target for candidate in extractor.candidates):
                 extractor.candidates = [replace(candidate, field_name=target) if candidate.field_name == fallback else candidate
                                         for candidate in extractor.candidates]
+    if classification.subtype == "admit_card":
+        # Keep exam authorities out of institution. Fall back to an explicit
+        # university label only when no student college/institute was found.
+        if not any(candidate.field_name == "institution" for candidate in extractor.candidates):
+            extractor.candidates = [
+                replace(candidate, field_name="institution") if candidate.field_name == "university" else candidate
+                for candidate in extractor.candidates
+            ]
+        extractor.candidates = [
+            candidate for candidate in extractor.candidates
+            if candidate.field_name != "admit_card_university"
+        ]
     fields, conflicts = resolve(extractor.candidates)
     if classification.document_type == "travel_ticket":
         locations = {f.field_name: f for f in fields}

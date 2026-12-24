@@ -121,7 +121,7 @@ class ReconciliationTests(unittest.TestCase):
         self.assertIn(("driving_licence_number", "MH1220200012345", False), {(r["field_name"], r["value"], r["historical"]) for r in accepted})
         self.assertIn(("city", "Pune", True), {(r["field_name"], r["value"], r["historical"]) for r in accepted})
         again = self.db.document({"city": "Pune", "driving_licence_number": "mh12-20200012345"})
-        self.assertEqual(self.proposals(again)["city"]["state"], "historical")
+        self.assertEqual(self.proposals(again)["city"]["state"], "conflict")
         self.assertEqual(self.proposals(again)["driving_licence_number"]["state"], "matching")
 
     def test_retaining_existing_conflict_is_persistent_and_never_overwrites(self):
@@ -143,6 +143,34 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaises(service.ReconciliationChanged):
             self.decide(fresh)
         self.assertEqual(self.db.tables["profiles"][0]["city"], "Kochi")
+
+    def test_taluk_document_value_is_saved_only_after_review_acceptance(self):
+        document = self.db.document({"taluk": "Example Taluk"})
+        proposal = self.proposals(document)["taluk"]
+        self.assertEqual(proposal["state"], "new")
+        self.assertFalse(any(item["field_name"] == "taluk" for item in service.trusted_items(self.db, OWNER, None)))
+        self.decide(proposal)
+        self.assertIn(("taluk", "Example Taluk", False),
+                      {(item["field_name"], item["value"], item["historical"])
+                       for item in service.trusted_items(self.db, OWNER, None)})
+
+    def test_taluk_reconciles_as_singleton_and_archives_replaced_value(self):
+        first = self.db.document({"taluk": "Example Taluk"})
+        self.decide(self.proposals(first)["taluk"])
+
+        same = self.db.document({"taluk": "EXAMPLE TALUK"})
+        self.assertEqual(self.proposals(same)["taluk"]["state"], "matching")
+
+        changed = self.db.document({"taluk": "Different Taluk"})
+        proposal = self.proposals(changed)["taluk"]
+        self.assertEqual(proposal["state"], "conflict")
+        self.decide(proposal)
+
+        items = service.trusted_items(self.db, OWNER, None)
+        current = [item for item in items if item["field_name"] == "taluk" and not item["historical"]]
+        history = [item for item in items if item["field_name"] == "taluk" and item["historical"]]
+        self.assertEqual([item["value"] for item in current], ["Different Taluk"])
+        self.assertEqual([item["value"] for item in history], ["Example Taluk"])
 
     def test_family_and_account_isolation(self):
         document = self.db.document({"full_name": "Updated Family Name", "pan_number": "ABCDE0000F", "city": "Jaipur"}, family=FAMILY)
@@ -225,7 +253,7 @@ class ReconciliationTests(unittest.TestCase):
         # Manual correction archives old value into history and becomes trusted
         updated = service.save_manual_singleton(self.db, OWNER, "blood_group", "AB-")
         self.assertEqual(updated["value"], "AB-")
-        self.assertEqual(self.proposals(doc)["blood_group"]["state"], "historical")
+        self.assertEqual(self.proposals(doc)["blood_group"]["state"], "conflict")
         items = service.trusted_items(self.db, OWNER, None)
         self.assertIn(("blood_group", "AB-", False), {(i["field_name"], i["value"], i["historical"]) for i in items})
         self.assertIn(("blood_group", "O+", True), {(i["field_name"], i["value"], i["historical"]) for i in items})
@@ -276,3 +304,33 @@ class ReconciliationTests(unittest.TestCase):
         # Genuine name difference still conflicts under Needs Review.
         different = self.db.document({"full_name": "Fictional Q Person"})
         self.assertEqual(self.proposals(different)["full_name"]["state"], "conflict")
+
+    def test_deleted_profile_values_are_treated_as_new_and_persisted_on_reaccept(self):
+        from app.services import document_review_batch as batch
+        # Save blood_group via review & preserve unrelated profile columns.
+        doc1 = self.db.document({"blood_group": "O+"})
+        self.decide(self.proposals(doc1)["blood_group"])
+        self.assertEqual(self.db.tables["profiles"][0]["city"], "Pune")
+        self.assertEqual(self.db.tables["profiles"][0]["full_name"], "Fictional Person")
+        current = [i for i in service.trusted_items(self.db, OWNER, None) if not i["historical"]]
+        self.assertEqual([(i["field_name"], i["value"]) for i in current], [("blood_group", "O+")])
+        # Deleting blood_group must cause re-extracted O+ to show as "new" (not "historical").
+        service.save_manual_singleton(self.db, OWNER, "blood_group", "")
+        doc2 = self.db.document({"blood_group": "O+"})
+        review = service.review_document(self.db, OWNER, doc2)
+        proposal = review["suggestions"][0]
+        self.assertEqual(proposal["state"], "new")
+        self.assertIsNone(proposal["current_value"])
+        # Batch save plan must persist O+ back into profile_items without touching unrelated columns.
+        doc2_row, trusted2, fields2 = service.document_review(self.db, OWNER, doc2)
+        body = {
+            "request_id": str(uuid4()),
+            "snapshot": review["snapshot"],
+            "changes": [{"field_id": fields2[0]["id"], "action": "accept", "value": "O+"}],
+        }
+        plan = batch.prepare(doc2_row, trusted2, fields2, body)
+        self.assertEqual(plan["profile_patch"], {})
+        self.assertTrue(any(
+            change["op"] == "insert" and change["row"]["label"] == "blood_group" and change["row"]["value"] == "O+"
+            for change in plan["item_changes"]
+        ))

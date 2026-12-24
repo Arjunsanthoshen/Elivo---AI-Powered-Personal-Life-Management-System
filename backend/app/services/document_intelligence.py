@@ -6,9 +6,10 @@ import re
 from app.services.rule_intelligence import Analysis, analyze_pages
 from app.services.rule_intelligence.engine import MAX_TEXT_CHARS, alias_key
 from app.services.rule_intelligence.catalog import FIELD_RULES
-from app.services.rule_intelligence.models import ENGINE_VERSION
+from app.services.rule_intelligence.models import ENGINE_VERSION, Field, Source
 from app.services.rule_intelligence.normalization import clean, normalize
 from app.services.text_extraction import ExtractedPage
+from app.core.config import get_settings
 
 CLASSIFICATION_FIELD = "document_classification"
 SUBTYPE_FIELD = "document_subtype"
@@ -17,6 +18,73 @@ VERSION_FIELD = "document_analysis_version"
 REVIEW_RECEIPT_FIELD = "document_review_receipt"
 INTERNAL_FIELDS = frozenset({VERSION_FIELD, REVIEW_RECEIPT_FIELD})
 MAX_SAVED_FIELDS = 10_000
+
+FILENAME_TYPE_STEMS = {
+    "aadhaar": "aadhaar", "pan_card": "pan-card", "driving_licence": "driving-licence",
+    "voter_id": "voter-id", "passport": "passport",
+    "vehicle_registration_certificate": "vehicle-registration",
+}
+
+
+def suggested_document_filename(fields: list[dict]) -> str | None:
+    """Return a useful, identifier-free local filename suggestion."""
+    classification = next((row.get("field_value") for row in fields
+                           if row.get("field_name") == CLASSIFICATION_FIELD), None)
+    stem = FILENAME_TYPE_STEMS.get(classification)
+    if not stem:
+        return None
+    year = next((str(row.get("normalized_value"))[:4] for preferred in ("registration_date", "issue_date")
+                 for row in fields if row.get("field_name") == preferred
+                 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row.get("normalized_value") or ""))), None)
+    return f"{stem}-{year}.pdf" if year else f"{stem}.pdf"
+
+
+def analyze_pages_with_fallback(pages: list[ExtractedPage], *, filename: str | None = None) -> Analysis:
+    """Use local rules for recognized types and privacy-filtered Groq for unknown types."""
+    local = analyze_pages(pages, filename=filename)
+    if local.classification.document_type != "other":
+        return local
+    if not get_settings().groq_extraction_enabled:
+        return local
+
+    from app.services.groq_extraction import extract_document_fields_with_groq, redact_sensitive_text
+
+    safe_pages = [ExtractedPage(page.page_number, redact_sensitive_text(page.text), page.method) for page in pages]
+    extracted = extract_document_fields_with_groq("\n\n".join(page.text for page in safe_pages))
+    safe_by_page = {page.page_number: page.text for page in safe_pages}
+    original_by_page = {page.page_number: page.text for page in pages}
+    kind_by_name: dict[str, set[str]] = {}
+    for rule in FIELD_RULES:
+        kind_by_name.setdefault(rule.name, set()).add(rule.kind)
+    aliases_by_name: dict[str, set[str]] = {}
+    for rule in FIELD_RULES:
+        aliases_by_name.setdefault(rule.name, set()).update(alias_key(alias) for alias in rule.aliases)
+    fields = list(local.fields)
+    existing_names = {field.field_name for field in fields} | {conflict.field_name for conflict in local.conflicts}
+    for item in extracted.fields:
+        if item.field_name not in aliases_by_name or item.field_name in existing_names:
+            continue
+        citation = None
+        for page in pages:
+            if item.field_value in safe_by_page[page.page_number] and item.field_value in original_by_page[page.page_number]:
+                evidence = next((line for line in page.text.splitlines() if item.field_value in line), None)
+                prefix = evidence[:evidence.find(item.field_value)].strip(" :：=#-–—\t") if evidence else ""
+                if evidence and alias_key(prefix) in aliases_by_name[item.field_name]:
+                    citation = Source(page.page_number, evidence, page.method)
+                    break
+        if citation is None:
+            continue
+        kinds = kind_by_name.get(item.field_name, {"text"})
+        normalized = next((result.value for kind in sorted(kinds)
+                           if (result := normalize(kind, item.field_value)) is not None and result.value is not None), None)
+        if normalized is None:
+            continue
+        fields.append(Field(item.field_name, item.field_value, normalized, item.confidence_score, (citation,)))
+        existing_names.add(item.field_name)
+
+    # Groq's type label is untrusted. Unknown stays deterministic "other" so
+    # it cannot activate travel, category, or profile-specific behavior.
+    return Analysis(local.classification, tuple(fields), local.conflicts)
 
 
 def analysis_input_fits(pages: list[ExtractedPage]) -> bool:

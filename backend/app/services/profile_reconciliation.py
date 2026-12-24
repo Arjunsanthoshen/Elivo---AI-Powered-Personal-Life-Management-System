@@ -18,6 +18,8 @@ FAMILY_COLUMNS = {key: PERSON_COLUMNS[key] for key in ("full_name", "date_of_bir
 SINGLETONS = {
     **PERSON_COLUMNS, "email": "email", "first_name": "name", "last_name": "name",
     "gender": "gender", "blood_group": "blood_group", "place_of_birth": "text",
+    # A taluk is one current address fact, just like district and state.
+    "taluk": "text",
     "permanent_address": "address", "current_address": "address", "mailing_address": "address",
     "district": "text", "nationality": "text",
     "aadhaar_number": "aadhaar", "pan_number": "pan", "driving_licence_number": "identifier",
@@ -222,10 +224,9 @@ def compare(trusted: Trusted, document: dict, row: dict, fields: list[dict]) -> 
             primary, _ = trusted.current("address_line")
             if key == canonical("address_line", primary):
                 field, current = "address_line", primary
-        prior = [item["value"] for item in trusted.items if item["label"] == field
-                 and item["category"] == category(HISTORY_CATEGORY, trusted.family_id)]
+        # Always compare strictly against the current trusted profile value.
+        # Historical/deleted values must never suppress Conflict or New Information.
         state = ("needs_review" if key is None else "matching" if key == canonical(field, current) else
-                 "historical" if any(key == canonical(field, old) for old in prior) else
                  "conflict" if current and current.strip() else "new")
     else:
         context = record_context(field, fields)

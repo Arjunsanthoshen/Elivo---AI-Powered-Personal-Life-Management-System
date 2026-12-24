@@ -176,7 +176,8 @@ def analyze_document(
 ):
     """Classify completed page text and save grounded fields for review."""
     from app.services.document_intelligence import (
-        analysis_current, analyze_pages, analysis_input_fits, field_rows, list_fields, public_fields, save_fields,
+        analysis_current, analyze_pages_with_fallback, analysis_input_fits, field_rows, list_fields, public_fields, save_fields,
+        suggested_document_filename,
     )
 
     response.headers["Cache-Control"] = "no-store"
@@ -191,7 +192,8 @@ def analyze_document(
     service = get_service_client()
 
     def completed(fields: list[dict]) -> dict:
-        return {"document_id": str(document_id), "analysis_status": "completed", "fields": public_fields(fields)}
+        return {"document_id": str(document_id), "analysis_status": "completed", "fields": public_fields(fields),
+                "suggested_filename": suggested_document_filename(fields)}
 
     fields = list_fields(client, document)
     needs_analysis = reprocess or not analysis_current(fields)
@@ -226,14 +228,19 @@ def analyze_document(
                     raise HTTPException(409, "No extracted page text is available. Run text extraction first.")
             if not analysis_input_fits(pages):
                 raise HTTPException(413, "Extracted text exceeds the analysis limit. Split the document into smaller files.")
-            analysis = analyze_pages(pages, filename=filename)
+            analysis = analyze_pages_with_fallback(pages, filename=filename)
             fields = save_fields(service, document, field_rows(document, pages, analysis),
                                  tuple(conflict.field_name for conflict in analysis.conflicts))
         assign_pending_category(service, document, fields)
         return completed(fields)
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
+        from app.services.groq_extraction import GroqExtractionError, GroqPrivacyError
+        if isinstance(exc, (GroqExtractionError, GroqPrivacyError)):
+            failure = "external_analysis_failed"
+            logger.warning("External extraction failed safely for document_id=%s", document_id)
+            raise HTTPException(503, str(exc)) from None
         failure = "local_analysis_failed"
         # Avoid logging private source text.
         logger.error("Local analysis failed for document_id=%s", document_id)

@@ -89,10 +89,10 @@ class AnalysisRouteTests(unittest.TestCase):
     def marker(self):
         return {"field_name": intelligence.VERSION_FIELD, "field_value": intelligence.ENGINE_VERSION}
 
-    def call(self):
+    def call(self, reprocess=False):
         response = Response()
         try:
-            body = documents.analyze_document(UUID(DOC_ID), response, self.user)
+            body = documents.analyze_document(UUID(DOC_ID), response, self.user, reprocess=reprocess)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             return response.status_code, body
         except HTTPException as exc:
@@ -131,6 +131,28 @@ class AnalysisRouteTests(unittest.TestCase):
         self.load_analysis_source.assert_not_called()
         self.transition_status.assert_not_called()
 
+    def test_cached_supported_document_returns_identifier_free_filename_suggestion(self):
+        self.list_fields.return_value = [
+            {"field_name": intelligence.CLASSIFICATION_FIELD, "field_value": "vehicle_registration_certificate"},
+            self.marker(),
+            {"field_name": "registration_date", "field_value": "01/02/2020", "normalized_value": "2020-02-01"},
+            {"field_name": "vehicle_registration_number", "field_value": "KL07AB1234"},
+        ]
+        status, body = self.call()
+        self.assertEqual(status, 200)
+        self.assertEqual(body["suggested_filename"], "vehicle-registration-2020.pdf")
+        self.assertNotIn("KL07AB1234", body["suggested_filename"])
+
+    def test_older_provider_analysis_version_is_reprocessed(self):
+        self.list_fields.return_value = [
+            {"field_name": "document_classification", "field_value": "bus_ticket", "review_status": "pending"},
+            {"field_name": intelligence.VERSION_FIELD, "field_value": "1.7", "normalized_value": "1.7", "review_status": "pending"},
+        ]
+        status, _ = self.call()
+        self.assertEqual(status, 200)
+        self.load_analysis_source.assert_called_once()
+        self.save_fields.assert_called_once()
+
     def test_failure_and_retry_preserve_text(self):
         self.save_fields.side_effect = OSError("simulated database failure")
         self.assertEqual(self.call()[0], 503)
@@ -140,6 +162,29 @@ class AnalysisRouteTests(unittest.TestCase):
         self.save_fields.side_effect = None
         self.assertEqual(self.call()[0], 200)
         self.assertEqual(self.load_analysis_source.call_count, 2)
+
+    def test_groq_error_uses_safe_retryable_analysis_response(self):
+        from app.services.groq_extraction import GroqAPIError
+        with patch("app.services.document_intelligence.analyze_pages_with_fallback",
+                   side_effect=GroqAPIError("Groq rate limit exceeded. Retry later.")):
+            status, message = self.call()
+        self.assertEqual(status, 503)
+        self.assertEqual(message, "Groq rate limit exceeded. Retry later.")
+        self.save_analysis_failure.assert_called_once()
+        self.assertEqual(self.save_analysis_failure.call_args.args[-1], "external_analysis_failed")
+
+    def test_explicit_reprocessing_respects_disabled_groq_switch(self):
+        from app.services.groq_extraction import extract_document_fields_with_groq
+        unknown_pages = [ExtractedPage(1, "UNFAMILIAR PASS\nName: Fictional Person", "digital")]
+        disabled = type("Settings", (), {"groq_extraction_enabled": False})()
+        with patch.object(documents, "extract_owned_pages", return_value=unknown_pages), \
+                patch.object(documents, "save_extracted_pages"), \
+                patch.object(documents, "assign_pending_category"), \
+                patch("app.services.document_intelligence.get_settings", return_value=disabled), \
+                patch("app.services.groq_extraction.extract_document_fields_with_groq", wraps=extract_document_fields_with_groq) as groq_call:
+            status, _ = self.call(reprocess=True)
+        self.assertEqual(status, 200)
+        groq_call.assert_not_called()
 
     def test_category_is_assigned_after_fields_and_failed_write_retries_saved_classification(self):
         self.doc["document_type"] = PENDING_CATEGORY

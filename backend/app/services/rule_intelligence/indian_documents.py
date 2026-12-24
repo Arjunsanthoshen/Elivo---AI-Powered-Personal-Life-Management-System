@@ -1,0 +1,276 @@
+"""Focused deterministic parsers for Indian identity and vehicle documents.
+
+These parsers supplement the shared label extractor with document-specific
+formats and OCR layouts. They return observations only; normalization,
+confidence adjustment, provenance, conflict resolution and review remain in
+the existing rule engine.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+import re
+from typing import Iterable
+
+from app.services.text_extraction import ExtractedPage
+
+
+@dataclass(frozen=True)
+class IndianObservation:
+    field_name: str
+    kind: str
+    label: str
+    value: str
+    evidence: str
+    confidence: float = 0.86
+    qualifier: str | None = None
+    transformed: bool = False
+
+
+@dataclass(frozen=True)
+class LabelRule:
+    field_name: str
+    kind: str
+    aliases: tuple[str, ...]
+
+
+def _rules(*items: tuple[str, str, str]) -> tuple[LabelRule, ...]:
+    return tuple(LabelRule(name, kind, tuple(alias.strip() for alias in aliases.split("|")))
+                 for name, kind, aliases in items)
+
+
+AADHAAR_LABELS = _rules(
+    ("full_name", "name", "name|नाम"),
+    ("date_of_birth", "date", "date of birth|dob|जन्म तिथि|जन्म तारीख"),
+    ("year_of_birth", "year", "year of birth|yob|जन्म वर्ष"),
+    ("gender", "gender", "gender|sex|लिंग"),
+    ("address_line", "address", "address|पता"),
+    ("care_of", "text", "care of|c/o|s/o|d/o|w/o|guardian|पिता का नाम|पति का नाम"),
+    ("house", "text", "house|house no|house number|building|मकान|भवन"),
+    ("street", "text", "street|road|lane|gali|मार्ग|सड़क"),
+    ("landmark", "text", "landmark|निशान"),
+    ("locality", "text", "locality|area|मोहल्ला|इलाका"),
+    ("city", "text", "vtc|village/town/city|village|town|city|ग्राम|शहर"),
+    ("taluk", "text", "sub district|sub-district|subdistrict|taluk|taluka|tehsil|तहसील"),
+    ("district", "text", "district|जिला"),
+    ("state", "text", "state|राज्य"),
+    ("country", "text", "country|देश"),
+    ("postal_code", "pin", "pin|pin code|pincode|postal code|डाक कोड"),
+    ("post_office", "text", "post office|post-office|p.o.|डाकघर"),
+)
+
+VOTER_LABELS = _rules(
+    ("full_name", "name", "name|elector name|निर्वाचक का नाम|मतदाता का नाम"),
+    ("date_of_birth", "date", "date of birth|dob|जन्म तिथि"),
+    ("age", "age", "age|उम्र|आयु"),
+    ("gender", "gender", "gender|sex|लिंग"),
+    ("address_line", "address", "address|पता"),
+    ("relative_name", "name", "relative's name|relative name"),
+    ("father_name", "name", "father's name|father name|निर्वाचक के पिता का नाम|पिता का नाम"),
+    ("mother_name", "name", "mother's name|mother name|माता का नाम"),
+    ("spouse_name", "name", "husband's name|husband name|पति का नाम"),
+    ("relationship", "text", "relationship|relation|relationship type|सम्बन्ध|संबंध"),
+    ("constituency", "text", "assembly constituency|parliamentary constituency|constituency|विधानसभा निर्वाचन क्षेत्र"),
+    ("polling_station", "text", "polling station|polling station name|मतदान केंद्र"),
+)
+
+DL_LABELS = _rules(
+    ("first_issue_date", "date", "first issue date|initial issue date|date of first issue|initial issue"),
+    ("organ_donor", "text", "organ donor|organ donation|organ donor status"),
+    ("guardian_name", "name", "guardian|guardian name|relative name"),
+    ("emergency_contact", "phone", "emergency contact|emergency phone|emergency number"),
+    ("badge_number", "identifier", "badge number|badge no|badge id"),
+    ("badge_valid_until", "date", "badge validity|badge valid until|badge expiry"),
+)
+
+RC_LABELS = _rules(
+    ("vehicle_registration_number", "identifier", "registration number|registration no|vehicle registration number|vehicle registration no|registration mark|regn no|regn. no|reg no|r.c. no|पंजीकरण संख्या"),
+    ("vehicle_owner_name", "name", "owner name|registered owner|owner|name of owner|मालिक का नाम"),
+    ("registration_date", "date", "registration date|date of registration"),
+    ("vehicle_class", "text", "vehicle class|class of vehicle|class of vehicle (cov)|class"),
+    ("manufacturer", "text", "maker|manufacturer|maker's name|makers name|mfr"),
+    ("vehicle_model", "text", "model|model name|maker model"),
+    ("fuel_type", "text", "fuel|fuel type"),
+    ("vehicle_colour", "text", "colour|color|vehicle colour|vehicle color"),
+    ("engine_number", "identifier", "engine number|engine no|motor number|इंजन नंबर"),
+    ("chassis_number", "identifier", "chassis number|chassis no|frame number|चेसिस नंबर"),
+    ("seating_capacity", "number", "seating capacity|seats including driver"),
+    ("insurance_valid_until", "date", "insurance valid up to|insurance validity|insurance expiry|insurance upto"),
+    ("fitness_valid_until", "date", "fitness valid up to|fitness validity|fitness expiry|fitness upto"),
+    ("hypothecation", "text", "hypothecation|financier|financed by"),
+)
+
+
+def _label_pattern(rules: Iterable[LabelRule]) -> re.Pattern[str]:
+    aliases = sorted({alias for rule in rules for alias in rule.aliases}, key=lambda value: (-len(value), value))
+    # A label must end at a real token boundary. For OCR that drops colons,
+    # whitespace can still separate a label and value, but prose such as
+    # "Name is printed ..." or "Address of ..." is not a field row.
+    return re.compile(
+        r"(?i)^\s*(?P<label>" + "|".join(re.escape(alias) for alias in aliases) +
+        r")(?=$|\s|[:：=])"
+        r"(?!\s+(?:is|are|was|were|of|for|with|in|on|at|and|from|to|"
+        r"must|should|shall|may|might|can|could|will|would|has|have|had|do|does|did|not)\b)"
+        r"(?:\s*[:：=]\s*|\s+[-–—]\s+|\s+)?(?P<value>.*?)\s*$"
+    )
+
+
+def _matches_label(line: str, rules: Iterable[LabelRule]) -> bool:
+    return bool(_label_pattern(rules).fullmatch(line))
+
+
+def _labelled(page: ExtractedPage, rules: tuple[LabelRule, ...]) -> list[IndianObservation]:
+    pattern = _label_pattern(rules)
+    observations = []
+    lines = page.text.splitlines()
+    for index, line in enumerate(lines):
+        match = pattern.fullmatch(line)
+        if not match:
+            continue
+        value = match["value"].strip(" \t:：=|;")
+        end = index
+        if not value:
+            next_index = index + 1
+            while next_index < len(lines) and not lines[next_index].strip():
+                next_index += 1
+            if next_index < len(lines) and not _matches_label(lines[next_index], rules):
+                value = lines[next_index].strip()
+                end = next_index
+        rule = next((rule for rule in rules if match["label"].casefold() in {alias.casefold() for alias in rule.aliases}), None)
+        if rule and value:
+            observations.append(IndianObservation(rule.field_name, rule.kind, match["label"], value,
+                                                  "\n".join(lines[index:end + 1]), 0.84 if page.method != "digital" else 0.90))
+    return observations
+
+
+def parse_aadhaar(page: ExtractedPage) -> list[IndianObservation]:
+    output = _labelled(page, AADHAAR_LABELS)
+    for line in page.text.splitlines():
+        value = line.strip()
+        masked = re.fullmatch(r"(?i)(?:(?:x{4}|\*{4}|•{4})[ -]?){2}\d{4}", value)
+        if masked:
+            output.append(IndianObservation("masked_aadhaar_number", "text", "Aadhaar number", value, line, 0.9))
+        digits = re.fullmatch(r"[2-9](?:[\s-]?\d){11}", value)
+        if digits:
+            output.append(IndianObservation("aadhaar_number", "aadhaar", "Aadhaar number", value, line, 0.88))
+    return output
+
+
+def parse_pan(page: ExtractedPage) -> list[IndianObservation]:
+    output = []
+    for line in page.text.splitlines():
+        value = line.strip()
+        compact = re.sub(r"[\s./-]+", "", value).upper()
+        if re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", compact) and len(value) <= 24:
+            output.append(IndianObservation("pan_number", "pan", "PAN", value, line, 0.88))
+    return output
+
+
+def parse_driving_licence(page: ExtractedPage) -> list[IndianObservation]:
+    output = _labelled(page, DL_LABELS)
+    lines = page.text.splitlines()
+    # DL tables commonly pair a vehicle class with its first-issue date.
+    class_date = re.compile(r"^\s*([A-Z][A-Z0-9-]{1,9})\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{2}-\d{2})\s*$", re.I)
+    for line in lines:
+        match = class_date.fullmatch(line)
+        if match:
+            output.append(IndianObservation("vehicle_class_issue_date", "date", "Class issue date", match[2],
+                                            line, 0.78, match[1].upper()))
+    return output
+
+
+def parse_voter_id(page: ExtractedPage) -> list[IndianObservation]:
+    return _labelled(page, VOTER_LABELS)
+
+
+def _mrz_check(value: str) -> str:
+    weights = (7, 3, 1)
+    total = 0
+    for index, char in enumerate(value):
+        if char == "<":
+            number = 0
+        elif char.isdigit():
+            number = int(char)
+        elif "A" <= char <= "Z":
+            number = ord(char) - 55
+        else:
+            raise ValueError("Invalid MRZ character")
+        total += number * weights[index % 3]
+    return str(total % 10)
+
+
+def _mrz_date(value: str, *, birth: bool) -> str | None:
+    if not re.fullmatch(r"\d{6}", value):
+        return None
+    yy, month, day = int(value[:2]), int(value[2:4]), int(value[4:6])
+    current_yy = date.today().year % 100
+    year = (2000 + yy if yy <= current_yy else 1900 + yy) if birth else (2000 + yy if yy < 80 else 1900 + yy)
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_passport(page: ExtractedPage) -> list[IndianObservation]:
+    lines = page.text.splitlines()
+    output = []
+    for index, raw in enumerate(lines[:-1]):
+        first = re.sub(r"\s", "", raw).upper()
+        second = re.sub(r"\s", "", lines[index + 1]).upper()
+        if not first.startswith("P<") or len(first) != 44 or len(second) != 44:
+            continue
+        if not re.fullmatch(r"P<[A-Z]{3}[A-Z<]{39}", first) or not re.fullmatch(r"[A-Z0-9<]{44}", second):
+            continue
+        document_number = second[:9]
+        birth = second[13:19]
+        expiry = second[21:27]
+        checks_valid = (
+            second[9] == _mrz_check(document_number)
+            and second[19] == _mrz_check(birth)
+            and second[27] == _mrz_check(expiry)
+            and second[43] == _mrz_check(second[:10] + second[13:20] + second[21:43])
+        )
+        if not checks_valid:
+            continue
+        evidence = raw + "\n" + lines[index + 1]
+        name_part = first[5:].split("<<", 1)
+        surname = name_part[0].replace("<", " ").strip()
+        given = name_part[1].replace("<", " ").strip() if len(name_part) > 1 else ""
+        values = [
+            ("passport_number", "identifier", "Passport No", document_number.replace("<", "")),
+            ("country_code", "text", "Country Code", first[2:5]),
+            ("nationality", "text", "Nationality", second[10:13]),
+            ("gender", "gender", "Gender", second[20]),
+            ("last_name", "name", "Surname", surname),
+            ("first_name", "name", "Given Names", given),
+        ]
+        birth_iso = _mrz_date(birth, birth=True)
+        expiry_iso = _mrz_date(expiry, birth=False)
+        if birth_iso:
+            values.append(("date_of_birth", "date", "Date of Birth", birth_iso))
+        if expiry_iso:
+            values.append(("expiry_date", "date", "Date of Expiry", expiry_iso))
+        for name, kind, label, value in values:
+            if value:
+                output.append(IndianObservation(name, kind, label, value, evidence, 0.94,
+                                                transformed=name in {"first_name", "last_name", "date_of_birth", "expiry_date"}))
+    return output
+
+
+def parse_vehicle_registration(page: ExtractedPage) -> list[IndianObservation]:
+    return _labelled(page, RC_LABELS)
+
+
+PARSERS = {
+    "aadhaar": parse_aadhaar,
+    "pan_card": parse_pan,
+    "driving_licence": parse_driving_licence,
+    "voter_id": parse_voter_id,
+    "passport": parse_passport,
+    "vehicle_registration_certificate": parse_vehicle_registration,
+}
+
+
+def parse_indian_document(subtype: str | None, page: ExtractedPage) -> list[IndianObservation]:
+    parser = PARSERS.get(subtype or "")
+    return parser(page) if parser else []

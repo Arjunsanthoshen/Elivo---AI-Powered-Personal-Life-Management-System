@@ -38,7 +38,7 @@ declare
   profile_fields constant text[] := array[
     'full_name','date_of_birth','phone','address_line','city','state','postal_code','country',
     'email','first_name','last_name','gender','blood_group','place_of_birth','permanent_address','current_address',
-    'mailing_address','district','nationality','aadhaar_number','pan_number','driving_licence_number','passport_number',
+    'mailing_address','district','taluk','nationality','aadhaar_number','pan_number','driving_licence_number','passport_number',
     'voter_id_number','residence_permit_number','account_number','policy_number','degree','institution','graduation_date',
     'certificate_number','degree_certificate_number','diploma_certificate_number','provisional_certificate_number',
     'transfer_certificate_number','marksheet_number','transcript_number','grade_card_number','birth_certificate_number',

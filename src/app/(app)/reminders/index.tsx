@@ -2,8 +2,9 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
+import { EmptyState } from '@/components/empty-state';
 import { Icon, icons, ModuleScreen, styles } from '@/components/module-screen';
-import { formatDate, groupReminders, reminderClock, today } from '@/components/reminders/data';
+import { dueCountdownLabel, formatDate, groupReminders, reminderClock, today } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
@@ -20,7 +21,8 @@ export default function Reminders() {
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   const theme = useTheme();
   const card = useCardStyle();
-  const groups = groupReminders(items, completed, today());
+  const todayDay = today();
+  const groups = groupReminders(items, completed, todayDay);
   const active = {
     backgroundColor: theme.button,
     ...(Platform.OS === 'web'
@@ -97,8 +99,12 @@ export default function Reminders() {
                 <Icon name={completed ? 'check' : item.icon} size={28} color="accent" />
                 <View style={{ flex: 1 }}>
                   <ThemedText style={styles.label}>{item.title}</ThemedText>
-                  <ThemedText style={Typography.caption} themeColor="textSecondary">
-                    Due {formatDate(item.due)}{reminderClock(item) ? ` · ${reminderClock(item)}` : ''}
+                  <ThemedText
+                    style={Typography.caption}
+                    themeColor={!completed && item.due < todayDay ? 'error' : !completed && item.due === todayDay ? 'warning' : 'textSecondary'}>
+                    {completed
+                      ? `Due ${formatDate(item.due)}${reminderClock(item) ? ` · ${reminderClock(item)}` : ''}`
+                      : `${dueCountdownLabel(item.due, todayDay)} · ${formatDate(item.due)}${reminderClock(item) ? ` · ${reminderClock(item)}` : ''}`}
                   </ThemedText>
                 </View>
                 <Icon name="next" size={18} />
@@ -108,9 +114,26 @@ export default function Reminders() {
         </View>
       ))}
       {!groups.length && (
-        <ThemedText themeColor="textSecondary">
-          No {completed ? 'completed' : 'upcoming'} reminders.
-        </ThemedText>
+        completed ? (
+          <EmptyState
+            ios="checkmark.circle"
+            icon="check_circle"
+            title="No completed reminders"
+            description="Reminders you mark as completed will appear here."
+            actionLabel="View Upcoming"
+            onAction={() => setCompleted(false)}
+          />
+        ) : (
+          <EmptyState
+            ios="bell"
+            icon="notifications_none"
+            title="No upcoming reminders"
+            description="Add a reminder or upload a document with a deadline to track important dates."
+            actionLabel="Add Reminder"
+            actionVariant="primary"
+            onAction={() => router.push('/reminders/details')}
+          />
+        )
       )}
       <View
         style={{

@@ -19,6 +19,15 @@ class DateNormalizationTests(unittest.TestCase):
         self.assertIsNone(normalize_date("31/02/2026"))
         self.assertIsNone(normalize_date("01/02/25"))
 
+    def test_accepts_weekday_and_abbreviated_month_formats(self):
+        self.assertEqual(normalize_date("Wed 30 DEC 2026").value, "2026-12-30")
+        self.assertEqual(normalize_date("Wed, 30 Dec 2026").value, "2026-12-30")
+        self.assertEqual(normalize_date("Wednesday 30 December 2026").value, "2026-12-30")
+        self.assertEqual(normalize_date("Thu. 03 Sept 2026").value, "2026-09-03")
+        self.assertEqual(normalize_date("Fri Dec 30 2026").value, "2026-12-30")
+        self.assertEqual(normalize_date("Sun 1st Jan 2027").value, "2027-01-01")
+        self.assertIsNone(normalize_date("Wed 31 Feb 2026"))
+
     def test_flags_us_only_numeric_order_as_ambiguous(self):
         result = normalize_date("11/18/2026")
         self.assertIsNotNone(result)

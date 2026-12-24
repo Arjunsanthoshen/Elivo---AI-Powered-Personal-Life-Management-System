@@ -30,7 +30,7 @@ export default function Consistency() {
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Retry counter intentionally reloads the focused screen.
   }, [userId, refresh, attempt]));
-  const sources = proposals.filter(item => item.state === 'conflict' || item.state === 'historical' || item.competing);
+  const sources = proposals.filter(item => item.state === 'conflict' || item.competing);
   const conflicts = sources.filter(item => item.state === 'conflict');
   const competing = sources.some(item => item.competing);
   const attention = conflicts.length > 0 || competing;
@@ -39,7 +39,7 @@ export default function Consistency() {
     <DocumentStatus loading={loading} error={error} retry={() => setAttempt(value => value + 1)} />
     {!loading && !error && <View style={[card, { padding: Spacing.three, gap: 8 }]}>
       <ThemedText themeColor={attention ? 'error' : 'success'} style={Typography.heading}>{conflicts.length ? `${conflicts.length} conflicting ${conflicts.length === 1 ? 'value' : 'values'}` : competing ? 'Different document values' : 'No unresolved conflicts'}</ThemedText>
-      <ThemedText type="small">{matching} matching {matching === 1 ? 'value' : 'values'} recognised against your trusted profile. Previously accepted values are retained as history.</ThemedText>
+      <ThemedText type="small">{matching} matching {matching === 1 ? 'value' : 'values'} recognised against your current trusted profile.</ThemedText>
       {attention && <Button label="Review Information" onPress={() => router.push('/edit-information')} />}
     </View>}
     {!loading && !error && sources.map(item => {

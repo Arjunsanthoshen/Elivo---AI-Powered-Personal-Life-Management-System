@@ -15,6 +15,7 @@ import { useVault } from '@/components/documents/vault';
 import { ProcessingCard } from '@/components/documents/processing-card';
 import { isProcessing } from '@/components/documents/processing';
 import { FormInput } from '@/components/form-input';
+import { ReminderTimePicker } from '@/components/reminders/time-picker';
 import { useReminders } from '@/components/reminders/store';
 import { useProfile } from '@/components/profile/provider';
 import { loadDocumentReconciliation, saveDocumentReview, ReconciliationError, type ReconciliationProposal, type ReconciliationResult, type ReviewBatch, type ReviewChange, type ReminderDecision } from '@/components/profile/reconciliation';
@@ -25,24 +26,9 @@ import { useTheme } from '@/hooks/use-theme';
 import { formatDisplayDate, parseDisplayDate, localDateTimeWithOffset, todayIsoLocal } from '@/lib/date';
 
 type Tab = 'needs_review' | 'matched';
-type Draft = { title?: string; time?: string; hour?: string; minute?: string; value?: string; removed?: boolean; replace?: boolean };
+type Draft = { title?: string; time?: string; value?: string; removed?: boolean; replace?: boolean };
 const EXPIRY_FIELDS = new Set(['expiry_date', 'non_transport_valid_until', 'transport_valid_until']);
 const classification = (name: string) => ['document_classification', 'document_parent_classification', 'document_subtype'].includes(name);
-const splitClock = (raw?: string): { hour: string; minute: string } => {
-  if (!raw) return { hour: '', minute: '' };
-  const match = /^(\d{1,2})[:.](\d{2})$/.exec(raw.trim());
-  return match ? { hour: match[1].padStart(2, '0'), minute: match[2] } : { hour: '', minute: '' };
-};
-const composeClock = (hour: string, minute: string): { time: string; valid: boolean } => {
-  const h = hour.trim();
-  const m = minute.trim();
-  if (!h && !m) return { time: '', valid: true };
-  if (!/^\d{1,2}$/.test(h) || !/^\d{1,2}$/.test(m)) return { time: `${h}:${m}`, valid: false };
-  const hh = Number(h);
-  const mm = Number(m);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return { time: `${h}:${m}`, valid: false };
-  return { time: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, valid: true };
-};
 const comparison = (field: string, value: string) => {
   const clean = value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
   if (field === 'phone') return clean.replace(/[+()\s-]/g, '');
@@ -145,7 +131,6 @@ export default function Review() {
   }
   const conflicting = (field: DocumentField, proposal?: ReconciliationProposal) => {
     if (!proposal?.current_value) return false;
-    if (proposal.state === 'historical' && drafts[field.id]?.value === undefined) return false;
     const current = isDateDocumentField(field.field_name, proposal.current_value) ? formatDisplayDate(proposal.current_value, proposal.current_value) : proposal.current_value;
     return comparison(field.field_name, valueFor(field)) !== comparison(field.field_name, current);
   };
@@ -172,19 +157,11 @@ export default function Review() {
       }
       const title = (draft?.title ?? proposal.title).trim();
       const date = parseDisplayDate(draft?.value ?? formatDisplayDate(proposal.date, proposal.raw_date));
-      const baseClock = splitClock(proposal.time ?? proposal.raw_time);
-      const clock = draft?.hour !== undefined || draft?.minute !== undefined
-        ? composeClock(draft?.hour ?? baseClock.hour, draft?.minute ?? baseClock.minute)
-        : (() => {
-            const raw = (draft?.time ?? proposal.time ?? proposal.raw_time ?? '').trim();
-            if (!raw) return { time: '', valid: true };
-            const parts = splitClock(raw);
-            return composeClock(parts.hour, parts.minute);
-          })();
-      const scheduled = date && clock.valid && clock.time ? localDateTimeWithOffset(date, clock.time) : undefined;
+      const time = (draft?.time ?? proposal.time ?? proposal.raw_time ?? '').trim();
+      const scheduled = date && time ? localDateTimeWithOffset(date, time) : undefined;
       if (!title) errors[proposal.id] = 'Enter a reminder title.';
       else if (!date) errors[proposal.id] = 'Enter a valid DD-MM-YYYY date or remove this reminder.';
-      else if ((proposal.raw_time !== undefined || clock.time) && (!clock.valid || !scheduled)) errors[proposal.id] = 'Enter a valid time (HH and mm)' + (proposal.raw_time !== undefined ? ' or remove this reminder.' : ' or leave it blank.');
+      else if ((proposal.raw_time !== undefined || time) && !scheduled) errors[proposal.id] = 'Select a valid time' + (proposal.raw_time !== undefined ? ' or remove this reminder.' : ' or clear it.');
       else if (scheduled ? Date.parse(scheduled) <= Date.now() : date <= todayIsoLocal()) {
         errors[proposal.id] = 'Choose a future date and time, or remove this reminder.';
       } else reminders.push({ id: proposal.id, action: 'accept', date, ...(draft?.title !== undefined && { title }),
@@ -218,7 +195,13 @@ export default function Review() {
     try {
       const saved = await saveDocumentReview(userId, id, pendingRequest.current!.batch);
       if (!saved.saved) throw new Error('Couldn’t confirm the save. Retry the same review.');
-      reloadProfile(); void refreshReminders(); void refresh(); checkProcessing(id, true); router.dismissTo('/documents');
+      reloadProfile(); void refreshReminders(); void refresh(); checkProcessing(id, true);
+      const unsupportedProfileField = (saved.document_only_fields ?? []).find(name => result.suggestions.some(s => s.field_name === name));
+      if (unsupportedProfileField) {
+        setActionError(`${formatDocumentFieldLabel(unsupportedProfileField)} was saved to the document only and could not be applied to Personal Profile.`);
+        return;
+      }
+      router.dismissTo('/documents');
     } catch (e) {
       if (e instanceof ReconciliationError) {
         setFieldErrors(e.fields);
@@ -231,29 +214,73 @@ export default function Review() {
     } finally { lock.current = false; setSaving(false); }
   }
 
-  function renderField(field: DocumentField) {
+  function renderStatusBadge(kind: 'matched' | 'new' | 'conflict' | 'clarify' | 'saved') {
+    const config = {
+      matched: { label: 'Matched', color: theme.success, bg: theme.tile, ios: 'checkmark.circle.fill' as const, icon: 'check_circle' as const },
+      new: { label: 'New Information', color: theme.info, bg: theme.backgroundElement, ios: 'plus.circle.fill' as const, icon: 'add_circle' as const },
+      conflict: { label: 'Conflict', color: theme.warning, bg: theme.backgroundElement, ios: 'exclamationmark.triangle.fill' as const, icon: 'warning' as const },
+      clarify: { label: 'Needs clarification', color: theme.warning, bg: theme.backgroundElement, ios: 'info.circle' as const, icon: 'info' as const },
+      saved: { label: 'Saved', color: theme.textSecondary, bg: theme.backgroundElement, ios: 'checkmark' as const, icon: 'check' as const },
+    }[kind];
+    return (
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          paddingHorizontal: 8,
+          paddingVertical: 3,
+          borderRadius: 999,
+          backgroundColor: config.bg,
+          borderWidth: 1,
+          borderColor: kind === 'saved' ? theme.divider : config.color,
+          flexShrink: 0,
+        }}>
+        <Glyph ios={config.ios} icon={config.icon} size={13} color={config.color} />
+        <ThemedText style={[Typography.compact, { color: config.color, fontWeight: '600' }]}>
+          {config.label}
+        </ThemedText>
+      </View>
+    );
+  }
+
+  function renderField(field: DocumentField, index: number) {
     const proposal = proposals.get(field.id);
     const label = formatDocumentFieldLabel(field.field_name);
     const date = isDateDocumentField(field.field_name, field.normalized_value ?? field.field_value);
     const conflict = conflicting(field, proposal) || !!fieldErrors[field.id]?.includes('conflict');
     const draft = drafts[field.id];
-    return <View key={field.id} style={{ gap: 4 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <ThemedText style={styles.label}>{label}</ThemedText>
-        {!proposal && field.review_status === 'verified' && <ThemedText type="small" themeColor="textSecondary">Saved</ThemedText>}
-        {proposal?.state === 'historical' && <ThemedText type="small" themeColor="textSecondary">Previously accepted</ThemedText>}
-        {proposal?.state === 'needs_review' && <ThemedText type="small" themeColor="warning">Needs clarification</ThemedText>}
-        {proposal?.state === 'matching' && draft?.value === undefined && <Glyph ios="checkmark.circle" icon="check_circle" color={theme.success} size={18} />}
+    const badgeKind = conflict
+      ? 'conflict'
+      : proposal?.state === 'matching' && draft?.value === undefined
+        ? 'matched'
+        : proposal?.state === 'new'
+          ? 'new'
+          : proposal?.state === 'needs_review'
+            ? 'clarify'
+            : !proposal && field.review_status === 'verified'
+              ? 'saved'
+              : undefined;
+    return <View
+      key={field.id}
+      style={[
+        { gap: 6, paddingTop: index > 0 ? 12 : 2 },
+        index > 0 && { borderTopWidth: 1, borderColor: theme.divider },
+        conflict && { borderLeftWidth: 3, borderLeftColor: theme.warning, paddingLeft: 10 },
+      ]}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <ThemedText style={[styles.label, { flex: 1, minWidth: 0 }]}>{label}</ThemedText>
+        {badgeKind && renderStatusBadge(badgeKind)}
       </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <View style={{ flex: 1, minWidth: 0 }}><FormInput label={date ? `${label} (DD-MM-YYYY)` : label} icon={icons.edit} value={valueFor(field)} editable={!editDisabled} multiline={field.field_name.includes('address')} onChangeText={value => updateDraft(field.id, { value, replace: false })} error={fieldErrors[field.id]} /></View>
         <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${label}`} disabled={editDisabled} onPress={() => updateDraft(field.id, { removed: true })} style={[styles.center, { width: 38, height: 44 }]}><Glyph ios="xmark" icon="close" color={theme.textSecondary} size={19} /></Pressable>
       </View>
-      {conflict && proposal?.current_value && <View style={{ gap: 5, paddingBottom: 4 }}>
+      {conflict && proposal?.current_value && <View style={{ gap: 6, paddingTop: 2, paddingBottom: 2 }}>
         <ThemedText type="small" themeColor="warning">Existing profile · {date ? formatDisplayDate(proposal.current_value, proposal.current_value) : proposal.current_value}</ThemedText>
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <Pressable accessibilityRole="button" disabled={editDisabled} onPress={() => updateDraft(field.id, { removed: true })} style={{ paddingVertical: 8, flex: 1 }}><ThemedText type="smallBold" themeColor="accent">Keep existing</ThemedText></Pressable>
-          <Pressable accessibilityRole="button" accessibilityState={{ selected: !!draft?.replace }} disabled={editDisabled} onPress={() => updateDraft(field.id, { replace: !draft?.replace })} style={{ paddingVertical: 8, flex: 1 }}><ThemedText type="smallBold" themeColor={draft?.replace ? 'success' : 'accent'}>{draft?.replace ? 'Use edited value ✓' : 'Use edited value'}</ThemedText></Pressable>
+          <Pressable accessibilityRole="button" disabled={editDisabled} onPress={() => updateDraft(field.id, { removed: true })} style={[styles.center, { minHeight: 36, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: theme.divider, flex: 1 }]}><ThemedText type="smallBold" themeColor="accent">Keep existing</ThemedText></Pressable>
+          <Pressable accessibilityRole="button" accessibilityState={{ selected: !!draft?.replace }} disabled={editDisabled} onPress={() => updateDraft(field.id, { replace: !draft?.replace })} style={[styles.center, { minHeight: 36, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: draft?.replace ? theme.success : theme.accent, backgroundColor: draft?.replace ? theme.tile : 'transparent', flex: 1 }]}><ThemedText type="smallBold" themeColor={draft?.replace ? 'success' : 'accent'}>{draft?.replace ? 'Use edited value ✓' : 'Use edited value'}</ThemedText></Pressable>
         </View>
       </View>}
       {showAllDetails && (field.page_number != null || field.confidence_score != null) && <ThemedText type="small" themeColor="textSecondary">{[field.page_number != null ? `Page ${field.page_number}` : '', field.confidence_score != null ? `Confidence ${Math.round(field.confidence_score * 100)}%` : ''].filter(Boolean).join(' · ')}</ThemedText>}
@@ -277,15 +304,13 @@ export default function Review() {
         {!!result.extraction_ambiguities?.length && <ThemedText themeColor="warning">Conflicting values detected for {result.extraction_ambiguities.map(formatDocumentFieldLabel).join(', ')}. Check the original document for clarification.</ThemedText>}
         {!!result.reminder_proposals?.length && result.reminder_proposals.map(proposal => {
           const draft = drafts[proposal.id];
-          const baseClock = splitClock(proposal.time ?? proposal.raw_time);
-          const hour = draft?.hour ?? baseClock.hour;
-          const minute = draft?.minute ?? baseClock.minute;
+          const timeValue = draft?.time ?? proposal.time ?? proposal.raw_time ?? '';
           return draft?.removed
             ? <View key={proposal.id} style={[card, { padding: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
               <ThemedText type="small" themeColor="textSecondary">Removed {draft?.title ?? proposal.title}</ThemedText>
               <Pressable accessibilityRole="button" disabled={editDisabled} onPress={() => updateDraft(proposal.id, { removed: false })}><ThemedText type="smallBold" themeColor="accent">Undo</ThemedText></Pressable>
             </View>
-            : <View key={proposal.id} style={[card, { padding: 12, gap: 6 }]}>
+            : <View key={proposal.id} style={[card, { padding: 12, gap: 8 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <ThemedText type="smallBold">Detected Reminder</ThemedText>
                 <Pressable accessibilityRole="button" accessibilityLabel={`Remove reminder ${proposal.title}`} disabled={editDisabled} onPress={() => updateDraft(proposal.id, { removed: true })} style={[styles.center, { width: 34, height: 34, marginTop: -4, marginRight: -4 }]}>
@@ -293,16 +318,17 @@ export default function Review() {
                 </Pressable>
               </View>
               <FormInput label="Reminder title" icon={icons.edit} value={draft?.title ?? proposal.title} editable={!editDisabled} maxLength={300} onChangeText={title => updateDraft(proposal.id, { title })} />
-              <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-                <View style={{ flex: 2.1, minWidth: 0 }}>
-                  <FormInput label="Date (DD-MM-YYYY)" icon={icons.edit} value={draft?.value ?? formatDisplayDate(proposal.date, proposal.raw_date)} editable={!editDisabled} onChangeText={value => updateDraft(proposal.id, { value })} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <FormInput label="Date (DD-MM-YYYY)" icon={icons.calendar} value={draft?.value ?? formatDisplayDate(proposal.date, proposal.raw_date)} editable={!editDisabled} onChangeText={value => updateDraft(proposal.id, { value })} />
                 </View>
-                <View style={{ flex: 0.9, minWidth: 58 }}>
-                  <FormInput label="Hour" placeholder="HH" value={hour} keyboardType="number-pad" maxLength={2} editable={!editDisabled} onChangeText={next => updateDraft(proposal.id, { hour: next.replace(/\D/g, '').slice(0, 2) })} />
-                </View>
-                <View style={{ flex: 0.9, minWidth: 58 }}>
-                  <FormInput label="Min" placeholder="mm" value={minute} keyboardType="number-pad" maxLength={2} editable={!editDisabled} onChangeText={next => updateDraft(proposal.id, { minute: next.replace(/\D/g, '').slice(0, 2) })} />
-                </View>
+                <ReminderTimePicker
+                  label="Reminder time"
+                  value={timeValue}
+                  optional={proposal.raw_time === undefined}
+                  disabled={editDisabled}
+                  onChange={time => updateDraft(proposal.id, { time })}
+                />
               </View>
               {fieldErrors[proposal.id] && <ThemedText type="small" themeColor="error" accessibilityRole="alert">{fieldErrors[proposal.id]}</ThemedText>}
             </View>;
@@ -342,14 +368,14 @@ export default function Review() {
             );
           })}
         </View>
-        <View style={[card, { padding: 12, gap: 10 }]}>
-          {(activeTab === 'needs_review' ? needsReview : matched).map(renderField)}
+        <View style={[card, { padding: 12, gap: 12 }]}>
+          {(activeTab === 'needs_review' ? needsReview : matched).map((field, index) => renderField(field, index))}
           {!(activeTab === 'needs_review' ? needsReview : matched).length && <ThemedText type="small" themeColor="textSecondary">{activeTab === 'needs_review' ? 'No additional fields to review.' : 'No extracted fields match existing trusted values.'}</ThemedText>}
         </View>
         {removed.some(field => drafts[field.id]?.removed) && <View style={{ gap: 4 }}>{removed.filter(field => drafts[field.id]?.removed).map(field => <View key={field.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 36 }}><ThemedText type="small" themeColor="textSecondary">Removed {formatDocumentFieldLabel(field.field_name)}</ThemedText><Pressable accessibilityRole="button" accessibilityLabel={`Undo removal of ${formatDocumentFieldLabel(field.field_name)}`} onPress={() => updateDraft(field.id, { removed: false })} disabled={editDisabled} style={{ paddingVertical: 6, paddingLeft: 12 }}><ThemedText type="smallBold" themeColor="accent">Undo</ThemedText></Pressable></View>)}</View>}
         {!!(lowValue.length || removed.some(field => field.review_status === 'dismissed')) && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAllDetails }} onPress={() => setShowAllDetails(value => !value)} style={{ paddingVertical: 6, alignSelf: 'flex-start' }}><ThemedText style={Typography.link} themeColor="accent">{showAllDetails ? 'Hide Extracted Details' : `Show All Extracted Details (${lowValue.length + removed.filter(field => field.review_status === 'dismissed').length})`}</ThemedText></Pressable>}
-        {showAllDetails && <View style={[card, { padding: 12, gap: 10 }]}>
-          {lowValue.filter(field => !isRemoved(field)).map(renderField)}
+        {showAllDetails && <View style={[card, { padding: 12, gap: 12 }]}>
+          {lowValue.filter(field => !isRemoved(field)).map((field, index) => renderField(field, index))}
           {removed.filter(field => field.review_status === 'dismissed' && !drafts[field.id]?.removed).map(field => <View key={field.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 36 }}><ThemedText type="small" themeColor="textSecondary">Removed {formatDocumentFieldLabel(field.field_name)}</ThemedText><Pressable accessibilityRole="button" disabled={editDisabled} onPress={() => updateDraft(field.id, { removed: false })} style={{ paddingVertical: 6, paddingLeft: 12 }}><ThemedText type="smallBold" themeColor="accent">Restore</ThemedText></Pressable></View>)}
         </View>}
         {file && <CategoryPicker label="Category" helperText={categoryDraft === undefined && file.document_type !== PENDING_CATEGORY ? 'Auto-detected' : undefined} value={displayedCategory} change={setCategoryDraft} disabled={editDisabled} />}

@@ -146,3 +146,49 @@ class TravelTickets(unittest.TestCase):
         self.assertEqual(alias_doc.classification.effective_type, "admit_card")
         alias_fields = {f.field_name: f.normalized_value for f in alias_doc.fields}
         self.assertEqual(alias_fields["institution"], "Example Engineering College")
+
+    def test_bus_ticket_weekday_abbreviated_month_generates_journey_reminder(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc)
+        for label_lines in (
+            "Journey Date: Wed 30 DEC 2026\nDeparture Time: 10:30 PM",
+            "Journey Date: Wed 30 DEC 2026, 10:30 PM",
+            "Departure: Wed, 30 Dec 2026 22:30",
+        ):
+            with self.subTest(label_lines=label_lines):
+                text = f"BUS TICKET\nBooking ID: RB998877\n{label_lines}\nFrom: Bengaluru\nTo: Chennai"
+                pages = [ExtractedPage(1, text, "digital")]
+                analysis = analyze_pages(pages)
+                self.assertEqual(analysis.classification.effective_type, "bus_ticket")
+                doc = {"id": str(uuid4()), "owner_user_id": OWNER, "title": "Bus Ticket"}
+                fields = field_rows(doc, pages, analysis)
+                by_name = {f["field_name"]: f for f in fields}
+                self.assertEqual(by_name["journey_date"]["normalized_value"], "2026-12-30")
+                self.assertEqual(by_name["departure_time"]["normalized_value"], "22:30")
+                reminders = proposals(doc, fields, now)
+                self.assertEqual(len(reminders), 1)
+                self.assertEqual(reminders[0]["date"], "2026-12-30")
+                self.assertEqual(reminders[0]["time"], "22:30")
+                self.assertIn("Chennai", reminders[0]["title"])
+
+    def test_saved_ocr_fields_feed_journey_reminder_and_reprocessing_is_stable(self):
+        from datetime import datetime, timezone
+        from app.services.document_intelligence import save_fields
+        from test_document_reprocessing import MemoryFields
+
+        text = ("BUS TICKET\nBooking ID: RB998877\nJourney Date: Wed 30 DEC 2026\n"
+                "Departure Time: 10:30 PM\nFrom: Bengaluru\nTo: Chennai")
+        pages = [ExtractedPage(1, text, "ocr")]
+        analysis = analyze_pages(pages)
+        doc = {"id": str(uuid4()), "owner_user_id": OWNER, "title": "Bus Ticket"}
+        fresh = field_rows(doc, pages, analysis)
+        database = MemoryFields([])
+        first = save_fields(database, doc, fresh)
+        second = save_fields(database, doc, fresh)
+        self.assertEqual(len([row for row in first if row["field_name"] == "journey_date"]), 1)
+        self.assertEqual(len([row for row in second if row["field_name"] == "journey_date"]), 1)
+        by_name = {row["field_name"]: row for row in second}
+        saved = proposals(doc, second, datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc))
+        self.assertEqual(by_name["journey_date"]["normalized_value"], "2026-12-30")
+        self.assertEqual(by_name["departure_time"]["normalized_value"], "22:30")
+        self.assertEqual((saved[0]["date"], saved[0]["time"]), ("2026-12-30", "22:30"))

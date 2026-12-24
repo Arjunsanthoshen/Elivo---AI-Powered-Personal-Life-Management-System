@@ -21,7 +21,7 @@ import { formatDisplayDate } from '@/lib/date';
 
 export default function Profile() {
   const { prefs } = usePreferences();
-  const { profile, education, singletons, email, retry, reload } = useProfile();
+  const { profile, education, singletons, trustedLoading, trustedError, trustedItems, email, retry, reload } = useProfile();
   const { files, loading: documentsLoading, error: documentsError } = useVault();
   const hasPersonalDocuments = files.some(file => !file.family_profile_id && groupFor(file) === 'Personal');
   const theme = useTheme();
@@ -60,6 +60,7 @@ export default function Profile() {
           style={{ width: '21%', height: 90, marginRight: -18, alignSelf: 'flex-end' }} />
       </View>
       <ProfileStatus {...profile} retry={retry} />
+      <ProfileStatus loading={trustedLoading && !trustedItems.length} error={trustedError} retry={retry} />
       <View style={{ gap: 7 }}>
         {categories.map(([group, title, field, values]) => (
           <View key={group} style={[card, { paddingVertical: 7 }]}>

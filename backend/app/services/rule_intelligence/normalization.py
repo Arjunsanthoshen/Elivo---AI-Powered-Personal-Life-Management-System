@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
+from .deadlines import WEEKDAY_PREFIX
+
 
 @dataclass(frozen=True)
 class Normalized:
@@ -25,6 +27,8 @@ def normalize_date(value: str) -> Normalized | None:
     value = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", value, flags=re.I)
     value = value.replace(",", " ")
     value = clean(value)
+    value = re.sub(rf"^{WEEKDAY_PREFIX}", "", value, flags=re.I)
+    value = re.sub(r"\bsept\.?\b", "Sep", value, flags=re.I)
     match = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", value)
     if match:
         first, second, year = map(int, match.groups())
@@ -188,7 +192,9 @@ def normalize(kind: str, raw: str) -> Normalized | None:
             return None
         return Normalized(decimal_string(number) + (f"/{scale}" if scale else ""))
     elif kind == "gender":
-        mapping = {"m": "male", "f": "female", "male": "male", "female": "female", "other": "other", "non-binary": "non-binary", "nonbinary": "non-binary"}
+        mapping = {"m": "male", "f": "female", "male": "male", "female": "female",
+                   "पुरुष": "male", "महिला": "female", "अन्य": "other",
+                   "other": "other", "non-binary": "non-binary", "nonbinary": "non-binary"}
         result = mapping.get(value.casefold())
         return Normalized(result) if result else None
     elif kind == "blood_group":

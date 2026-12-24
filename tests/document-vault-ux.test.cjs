@@ -136,6 +136,7 @@ test('Vault renders single-row primary filters with filter sheet icon and highli
     '@/auth/session': { useSession: () => ({ session: { user: { id: 'u1' } } }) },
     '@/components/button': { Button: 'Button' },
     '@/components/dashboard/controls': { Dialog: 'Dialog', Glyph: 'Glyph' },
+    '@/components/empty-state': { EmptyState: 'EmptyState' },
     '@/components/documents/data': data,
     '@/components/documents/device-files': { shareDocumentFiles: async () => ({ shared: [], failed: [] }) },
     '@/components/documents/filter-sheet': { CategoryFilterSheet: 'CategoryFilterSheet' },
@@ -211,6 +212,7 @@ function reviewHarness({file, fields, proposals = [], routineIds = [], processin
     '@/components/documents/processing-card': {ProcessingCard:'ProcessingCard'},
     '@/components/documents/processing': {isProcessing:stage=>['extracting','analyzing','health_processing'].includes(stage)},
     '@/components/form-input': {FormInput:'FormInput'},
+    '@/components/reminders/time-picker': {ReminderTimePicker:'ReminderTimePicker'},
     '@/components/profile/provider': {useProfile:()=>({reload:()=>{}})},
     '@/components/reminders/store': {useReminders:()=>({refresh:async()=>{}})},
     '@/components/profile/reconciliation': {loadDocumentReconciliation:async()=>states[0],saveDocumentReview:save,ReconciliationError:Error},
@@ -434,13 +436,14 @@ test('journey reminder clock time is validated and submitted with calendar date 
    reminderProposals:[{id:'journey',field_id:'date',title:'Bus journey',date:'2035-01-02',raw_date:'02-01-2035',time:'08:45',raw_time:'08:45'}],
    save:async(...args)=>{calls.push(args);return {saved:true};}});
  let tree=h.render();
- assert.equal(input(tree,'Hour').props.value,'08');
- assert.equal(input(tree,'Min').props.value,'45');
- input(tree,'Hour').props.onChangeText('25');tree=h.render();
+ const picker=elements(tree).find(el=>el.type==='ReminderTimePicker');
+ assert.ok(picker,'compact ReminderTimePicker replaces separate hour and minute inputs');
+ assert.equal(picker.props.value,'08:45');
+ assert.equal(picker.props.optional,false);
+ picker.props.onChange('25:00');tree=h.render();
  button(tree,'Save Changes').props.onPress();assert.equal(calls.length,0);
  tree=h.render();assert.match(textOf(tree),/Resolve the highlighted fields/);
- input(tree,'Hour').props.onChangeText('09');
- input(tree,'Min').props.onChangeText('30');tree=h.render();
+ elements(tree).find(el=>el.type==='ReminderTimePicker').props.onChange('09:30');tree=h.render();
  button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls.length,1);
  const reminder=calls[0][2].reminders[0];
@@ -455,19 +458,59 @@ test('reminder title and optional time are editable, and a past date is rejected
    save:async(...args)=>{calls.push(args);return {saved:true};}});
  let tree=h.render();
  assert.equal(input(tree,'Reminder title').props.value,'Workshop Reminder');
- assert.equal(input(tree,'Hour').props.value,'');
- assert.equal(input(tree,'Min').props.value,'');
+ const picker=elements(tree).find(el=>el.type==='ReminderTimePicker');
+ assert.equal(picker.props.value,'');
+ assert.equal(picker.props.optional,true);
  input(tree,'Reminder title').props.onChangeText('Edited Workshop');
  input(tree,'Date (DD-MM-YYYY)').props.onChangeText('01-01-2000');
  tree=h.render();button(tree,'Save Changes').props.onPress();assert.equal(calls.length,0);
  tree=h.render();assert.match(textOf(tree),/future date and time/);
  input(tree,'Date (DD-MM-YYYY)').props.onChangeText('03-01-2035');
- input(tree,'Hour').props.onChangeText('09');
- input(tree,'Min').props.onChangeText('30');
+ elements(tree).find(el=>el.type==='ReminderTimePicker').props.onChange('09:30');
  tree=h.render();button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls.length,1);
  assert.equal(calls[0][2].reminders[0].title,'Edited Workshop');
  assert.match(calls[0][2].reminders[0].scheduled_at,/^2035-01-03T09:30:00[+-]\d{2}:\d{2}$/);
+});
+
+test('review screen renders distinct Matched, New Information and Conflict status badges',()=>{
+ const h=reviewHarness({file:reviewFile,fields:reviewFields,proposals:reviewProposals,routineIds,processingState:{stage:'completed'}});
+ let tree=h.render();
+ const text=textOf(tree);
+ assert.match(text,/Conflict/);
+ assert.match(text,/New Information/);
+ assert.match(text,/Needs clarification/);
+ textPress(tree,'Matched (1)').props.onPress();
+ tree=h.render();
+ assert.match(textOf(tree),/Matched/);
+});
+
+test('ReminderTimePicker displays clock icon, opens sheet, and commits selected HH:mm time',()=>{
+ const slots=[];
+ let idx=0;
+ const changes=[];
+ const Picker=load('src/components/reminders/time-picker.tsx',{
+  react:{useState:initial=>{const i=idx++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];}},
+  'react/jsx-runtime':require('react/jsx-runtime'),
+  'react-native':{Modal:'Modal',Pressable:'Pressable',ScrollView:'ScrollView',StyleSheet:{create:s=>s,absoluteFill:{},hairlineWidth:1},View:'View'},
+  '@/components/button':{Button:'Button'},
+  '@/components/dashboard/controls':{Glyph:'Glyph'},
+  '@/components/themed-text':{ThemedText:'ThemedText'},
+  '@/constants/theme':{Controls:{height:48,radius:14},Spacing:{two:8,three:16,four:24},Typography:{input:{},heading:{},wordmark:{},body:{},compact:{}}},
+  '@/hooks/use-theme':{useTheme:()=>({accent:'#0d9488',input:'#fff',inputBorder:'#ccc',placeholder:'#666',text:'#111',textSecondary:'#666',scrim:'rgba(0,0,0,0.4)',card:'#fff',divider:'#ddd',shadow:'#000',tile:'#eef',backgroundElement:'#f5f5f5',button:'#0f766e',onButton:'#fff'})},
+ }).ReminderTimePicker;
+ const render=(props={value:'08:45',optional:true,onChange:v=>changes.push(v)})=>{idx=0;return Picker(props);};
+ let tree=render();
+ assert.ok(collectElements(tree).some(el=>el.type==='Glyph'&&el.props.ios==='clock'));
+ assert.match(textOf(tree),/08:45/);
+ press(tree,'Reminder time: 08:45').props.onPress();
+ tree=render();
+ press(tree,'Hour 14').props.onPress();
+ tree=render();
+ press(tree,'Minute 30').props.onPress();
+ tree=render();
+ button(tree,'Set Time').props.onPress();
+ assert.deepEqual(changes,['14:30']);
 });
 
 test('reminder duplicate key normalizes title whitespace, case and family scope',()=>{
@@ -553,6 +596,7 @@ test('Vault bulk selection supports long-press, Select All, Cancel, Share and De
     '@/auth/session': { useSession: () => ({ session: { user: { id: 'u1' } } }) },
     '@/components/button': { Button: 'Button' },
     '@/components/dashboard/controls': { Dialog: 'Dialog', Glyph: 'Glyph' },
+    '@/components/empty-state': { EmptyState: 'EmptyState' },
     '@/components/documents/data': data,
     '@/components/documents/device-files': {
       shareDocumentFiles: async items => {

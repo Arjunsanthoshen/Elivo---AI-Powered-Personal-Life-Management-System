@@ -121,6 +121,7 @@ test('Vault upload control is a circular plus button with an accessible name', (
     '@/auth/session': { useSession: () => ({ session: { user: { id: 'owner' } } }) },
     '@/components/button': { Button: 'Button' },
     '@/components/dashboard/controls': { Dialog: 'Dialog', Glyph: 'Glyph' },
+    '@/components/empty-state': { EmptyState: 'EmptyState' },
     '@/components/documents/data': documentData,
     '@/components/documents/device-files': { shareDocumentFiles: async () => ({ shared: [], failed: [] }) },
     '@/components/documents/filter-sheet': { CategoryFilterSheet: 'CategoryFilterSheet' },

@@ -2,7 +2,7 @@ import { API_BASE_URL } from '@/lib/api-url';
 import { supabase } from '@/lib/supabase';
 import type { DocumentField } from '@/components/documents/data';
 
-export type ReconciliationState = 'matching' | 'new' | 'conflict' | 'historical' | 'needs_review' | 'dismissed';
+export type ReconciliationState = 'matching' | 'new' | 'conflict' | 'needs_review' | 'dismissed';
 export type ReconciliationProposal = {
   id: string;
   document_id: string;
@@ -45,7 +45,7 @@ export type ReconciliationDecision = 'accept' | 'retain';
 
 export const reconciliationLabels: Record<ReconciliationState, string> = {
   matching: 'Matches profile', new: 'New information', conflict: 'Conflicting information',
-  historical: 'Previously accepted', needs_review: 'Needs clarification', dismissed: 'Rejected',
+  needs_review: 'Needs clarification', dismissed: 'Rejected',
 };
 export const needsDecision = (state: ReconciliationState) => state === 'new' || state === 'conflict' || state === 'needs_review';
 
@@ -155,6 +155,13 @@ export function resolveReconciliation(owner: string, proposal: ReconciliationPro
 
 export type ReviewChange = { field_id: string; action: 'accept' | 'remove'; value?: string; replace?: boolean };
 export type ReviewBatch = { request_id: string; snapshot: string; changes: ReviewChange[]; reminders?: ReminderDecision[]; title?: string; category?: string };
+export type ReviewSaveResult = {
+  saved: boolean;
+  replayed: boolean;
+  saved_profile_fields?: string[];
+  saved_item_fields?: string[];
+  document_only_fields?: string[];
+};
 export function saveDocumentReview(owner: string, documentId: string, batch: ReviewBatch) {
-  return request<{ saved: boolean; replayed: boolean }>(owner, `/documents/${encodeURIComponent(documentId)}/save`, batch);
+  return request<ReviewSaveResult>(owner, `/documents/${encodeURIComponent(documentId)}/save`, batch);
 }

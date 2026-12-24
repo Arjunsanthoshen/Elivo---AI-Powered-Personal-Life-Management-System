@@ -1,7 +1,7 @@
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
 
+import { EmptyState } from '@/components/empty-state';
 import { useFamily } from '@/components/family/store';
 import { FamilyHero, FamilyReminderCard, FamilyScreen, SimpleDetailModal } from '@/components/family/ui';
 import { type FamilyReminder } from '@/components/family/data';
@@ -21,7 +21,15 @@ export default function FamilyRemindersScreen() {
       <FamilyHero title="Upcoming Reminders" subtitle={`${member.name}’s family reminders`} icon="▦" />
       <DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />
       {reminders.length ? reminders.map((reminder) => <FamilyReminderCard key={reminder.id} reminder={reminder} onPress={() => setSelected(reminder)} />) : !remoteLoading && !remoteError ? (
-        <View style={{ alignItems: 'center', padding: 24 }}><ThemedText themeColor="textSecondary">No upcoming family reminders.</ThemedText></View>
+        <EmptyState
+          ios="bell"
+          icon="notifications_none"
+          title="No upcoming reminders"
+          description={`Important dates for ${member.name} will appear here once added.`}
+          actionLabel="Add Important Date"
+          actionVariant="primary"
+          onAction={() => router.push({ pathname: '/family/[id]/dates', params: { id: member.id } })}
+        />
       ) : null}
       <SimpleDetailModal visible={!!selected} title={selected?.title ?? ''} detail={selected ? `${selected.date}${selected.detail ? `\n${selected.detail}` : ''}` : ''} onClose={() => setSelected(null)} />
     </FamilyScreen>
