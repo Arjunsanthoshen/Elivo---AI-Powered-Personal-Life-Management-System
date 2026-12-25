@@ -33,6 +33,7 @@ test('PostgreSQL transaction commits all review decisions, rolls back failures, 
   try {
     await db.exec(schema);
     await db.exec(fs.readFileSync('backend/sql/document_vault_features.sql','utf8'));
+    await db.exec(fs.readFileSync('backend/sql/reminders_deduplication.sql','utf8'));
     await db.exec(fs.readFileSync('backend/sql/save_document_review.sql','utf8'));
     await db.query('insert into profiles(user_id,full_name,city) values ($1,$2,$3),($4,$5,$6)',[owner,'Fictional Person','Pune',other,'Other Owner','Delhi']);
     await db.query('insert into family_profiles values($1,$2,$3,null)',[family,other,'Foreign Family']);
@@ -188,7 +189,7 @@ test('Independent PostgreSQL sessions serialize same-owner saves and replay only
   try{
     await pg.initialise();await pg.start();
     const admin=await connect(), first=await connect(), second=await connect();
-    await admin.query(schema);await admin.query(fs.readFileSync('backend/sql/document_vault_features.sql','utf8'));await admin.query(fs.readFileSync('backend/sql/save_document_review.sql','utf8'));
+    await admin.query(schema);await admin.query(fs.readFileSync('backend/sql/document_vault_features.sql','utf8'));await admin.query(fs.readFileSync('backend/sql/reminders_deduplication.sql','utf8'));await admin.query(fs.readFileSync('backend/sql/save_document_review.sql','utf8'));
     await admin.query('insert into profiles(user_id,full_name,city) values($1,$2,$3)',[owner,'Fictional Person','Pune']);
     await setActor(first);await setActor(second);
     async function makePlan(city){
@@ -226,6 +227,37 @@ test('Independent PostgreSQL sessions serialize same-owner saves and replay only
     assert.equal((await admin.query('select count(*)::int as n from reminders where source_document_id=$1',[c.doc])).rows[0].n,1);
     const journey=(await admin.query("select title,reminder_type,user_confirmed,to_char(reminder_at at time zone 'UTC','YYYY-MM-DD HH24:MI') as utc from reminders where source_document_id=$1",[c.doc])).rows[0];
     assert.deepEqual(journey,{title:'Edited Workshop Reminder',reminder_type:'custom',user_confirmed:true,utc:'2038-01-01 04:00'});
+    // Manual and document-created reminders share one normalized name/date duplicate check.
+    const duplicateCase=await makePlan('Nagpur');
+    const duplicateField=randomUUID(), duplicateDate='2039-04-05', duplicateKey='event_date:'+duplicateDate;
+    await admin.query("insert into document_fields(id,owner_user_id,document_id,field_name,field_value,normalized_value,review_status) values($1,$2,$3,'event_date',$4,$4,'pending')",[duplicateField,owner,duplicateCase.doc,duplicateDate]);
+    duplicateCase.plan.expected.fields.push({id:duplicateField,field_name:'event_date',field_value:duplicateDate,normalized_value:duplicateDate,review_status:'pending',confidence_score:null,page_number:null});
+    duplicateCase.plan.expected.fields.sort((a,b)=>a.id.localeCompare(b.id));
+    await admin.query("insert into reminders(id,owner_user_id,title,due_date,reminder_type) values($1,$2,'  LICENCE   EXPIRY! ', $3,'expiry')",[randomUUID(),owner,duplicateDate]);
+    duplicateCase.plan.reminder_changes=[{id:deadlineId(duplicateCase.doc,duplicateKey),key:duplicateKey,field_id:duplicateField,title:'licence expiry',raw_date:duplicateDate,date:duplicateDate,action:'accept'}];
+    await assert.rejects(invoke(first,duplicateCase.doc,duplicateCase.plan),error=>error.code==='23505'&&error.message==='Reminder already exists.');
+    assert.equal((await admin.query('select count(*)::int as n from reminders where due_date=$1',[duplicateDate])).rows[0].n,1);
+    // Two distinct document fields can propose the same normalized title/date in a single batch.
+    const proposals=await makePlan('Indore'), proposalDate='2040-04-05';
+    const expiryField=randomUUID(), renewalField=randomUUID();
+    await admin.query("insert into document_fields(id,owner_user_id,document_id,field_name,field_value,normalized_value,review_status) values($1,$2,$3,'expiry_date',$4,$4,'pending'),($5,$2,$3,'renewal_date',$4,$4,'pending')",[expiryField,owner,proposals.doc,proposalDate,renewalField]);
+    proposals.plan.expected.fields.push(
+      {id:expiryField,field_name:'expiry_date',field_value:proposalDate,normalized_value:proposalDate,review_status:'pending',confidence_score:null,page_number:null},
+      {id:renewalField,field_name:'renewal_date',field_value:proposalDate,normalized_value:proposalDate,review_status:'pending',confidence_score:null,page_number:null});
+    proposals.plan.expected.fields.sort((a,b)=>a.id.localeCompare(b.id));
+    proposals.plan.reminder_changes=[
+      {id:deadlineId(proposals.doc,'expiry_date:'+proposalDate),key:'expiry_date:'+proposalDate,field_id:expiryField,title:'Vehicle Expiry',raw_date:proposalDate,date:proposalDate,action:'accept'},
+      {id:deadlineId(proposals.doc,'renewal_date:'+proposalDate),key:'renewal_date:'+proposalDate,field_id:renewalField,title:'vehicle-expiry!',raw_date:proposalDate,date:proposalDate,action:'accept'}];
+    await assert.rejects(invoke(first,proposals.doc,proposals.plan),error=>error.code==='23505'&&error.message==='Reminder already exists.');
+    assert.equal((await admin.query('select count(*)::int as n from reminders where source_document_id=$1',[proposals.doc])).rows[0].n,0);
+    for (const [title,date] of [['Another expiry',duplicateDate],['Licence expiry','2039-04-06']]) {
+      const distinct=await makePlan('Jaipur'), field=randomUUID(), key='event_date:'+date;
+      await admin.query("insert into document_fields(id,owner_user_id,document_id,field_name,field_value,normalized_value,review_status) values($1,$2,$3,'event_date',$4,$4,'pending')",[field,owner,distinct.doc,date]);
+      distinct.plan.expected.fields.push({id:field,field_name:'event_date',field_value:date,normalized_value:date,review_status:'pending',confidence_score:null,page_number:null});
+      distinct.plan.expected.fields.sort((a,b)=>a.id.localeCompare(b.id));
+      distinct.plan.reminder_changes=[{id:deadlineId(distinct.doc,key),key,field_id:field,title,raw_date:date,date,action:'accept'}];
+      assert.equal((await invoke(first,distinct.doc,distinct.plan)).rows[0].result.saved,true);
+    }
     // Even clients using independent document IDs cannot insert two fingerprints
     // within a subject. Different accounts and family profiles may reuse bytes.
     const fingerprint='b'.repeat(64);

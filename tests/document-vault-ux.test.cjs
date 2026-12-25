@@ -5,6 +5,9 @@ const test = require('node:test');
 const ts = require('typescript');
 
 const root = path.resolve(__dirname, '..');
+class MockReconciliationError extends Error {
+  constructor(status, message, fields = {}) { super(message); this.status = status; this.fields = fields; }
+}
 
 function load(file, dependencies = {}) {
   const { outputText } = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), {
@@ -21,6 +24,7 @@ function load(file, dependencies = {}) {
 
 const dateUtils = load('src/lib/date.ts');
 const data = load('src/components/documents/data.ts', { '@/lib/date': dateUtils });
+const remindersData = load('src/components/reminders/data.ts', { '@/lib/date': dateUtils });
 
 function collectElements(node, out = []) {
   if (!node || typeof node !== 'object') return out;
@@ -188,7 +192,7 @@ test('Vault renders single-row primary filters with filter sheet icon and highli
 
 });
 
-function reviewHarness({file, fields, proposals = [], routineIds = [], processingState, activeTab = 'needs_review', showAll = false, reminderProposals = [], autoSkip, needsReview, focus = false, save = async () => ({saved:true})}) {
+function reviewHarness({file, fields, proposals = [], routineIds = [], processingState, activeTab = 'needs_review', showAll = false, reminderProposals = [], existingReminders = [], autoSkip, needsReview, focus = false, save = async () => ({saved:true})}) {
   const states = [{fields,suggestions:proposals,routine_fields:routineIds,snapshot:'a'.repeat(64),reminder_proposals:reminderProposals,needs_review:needsReview},activeTab,showAll,{},undefined,undefined,false,undefined,undefined,{},false,false];
   const refs = [];
   const navigation = [];
@@ -212,10 +216,12 @@ function reviewHarness({file, fields, proposals = [], routineIds = [], processin
     '@/components/documents/processing-card': {ProcessingCard:'ProcessingCard'},
     '@/components/documents/processing': {isProcessing:stage=>['extracting','analyzing','health_processing'].includes(stage)},
     '@/components/form-input': {FormInput:'FormInput'},
+    '@/components/reminders/data': remindersData,
     '@/components/reminders/time-picker': {ReminderTimePicker:'ReminderTimePicker'},
     '@/components/profile/provider': {useProfile:()=>({reload:()=>{}})},
-    '@/components/reminders/store': {useReminders:()=>({refresh:async()=>{}})},
-    '@/components/profile/reconciliation': {loadDocumentReconciliation:async()=>states[0],saveDocumentReview:save,ReconciliationError:Error},
+    '@/components/notifications/store': {useNotifications:()=>({markDocumentNotificationsRead:async()=>{}})},
+    '@/components/reminders/store': {useReminders:()=>({items:existingReminders,refresh:async()=>{}})},
+    '@/components/profile/reconciliation': {loadDocumentReconciliation:async()=>states[0],saveDocumentReview:save,ReconciliationError:MockReconciliationError},
     '@/components/themed-text': {ThemedText:'ThemedText'},
     '@/constants/theme': {Controls:{radius:14},Typography:{link:{}}},
     '@/hooks/use-card-style': {useCardStyle:()=>({})},
@@ -253,7 +259,7 @@ test('compact review retains title, type, category, editable saved fields and ge
  assert.equal(input(tree,'Document title').props.value,'scan_001.pdf');
  assert.equal(input(tree,'Permanent Address').props.value,'10 Fictional Road');
  assert.equal(input(tree,'Document Number'), undefined);
- assert.ok(button(tree,'Cancel')&&button(tree,'Save Changes'));
+ assert.ok(button(tree,'Cancel')&&button(tree,'Save'));
  assert.ok(!elements(tree).some(el=>el.type==='Button'&&/Accept|Verify|Reject/.test(el.props.label)));
  assert.ok(elements(tree).some(el=>el.type==='CategoryPicker'&&el.props.value==='Personal'&&el.props.helperText==='Auto-detected'));
  assert.equal(elements(tree).some(el=>el.type==='ProcessingCard'),false);
@@ -270,13 +276,13 @@ test('removal and undo are local, all remaining fields save once, conflict resol
  const h=reviewHarness(options);let tree=h.render();
  press(tree,'Remove Permanent Address').props.onPress();tree=h.render();assert.ok(!input(tree,'Permanent Address'));
  press(tree,'Undo removal of Permanent Address').props.onPress();tree=h.render();assert.ok(input(tree,'Permanent Address'));assert.equal(calls.length,0);
- button(tree,'Save Changes').props.onPress();tree=h.render();assert.equal(calls.length,0);assert.match(textOf(tree),/Resolve the highlighted fields/);
+ button(tree,'Save').props.onPress();tree=h.render();assert.equal(calls.length,0);assert.match(textOf(tree),/Resolve the highlighted fields/);
  textPress(tree,'Keep existing').props.onPress();tree=h.render();assert.ok(!input(tree,'City'));
  input(tree,'Date of Birth (DD-MM-YYYY)').props.onChangeText('18-11-1990');tree=h.render();
  input(tree,'Permanent Address').props.onChangeText('11 Fictional Road');tree=h.render();
  textPress(tree,'Matched (1)').props.onPress();tree=h.render();input(tree,'Full Name').props.onChangeText('Updated Person');tree=h.render();
  textPress(tree,'Use edited value').props.onPress();tree=h.render();
- assert.equal(calls.length,0);button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls.length,0);button(tree,'Save').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls.length,1);const batch=calls[0][2];assert.equal(batch.changes.length,5);
  assert.deepEqual(batch.changes.find(x=>x.field_id==='city'),{field_id:'city',action:'remove'});
  assert.equal(batch.changes.find(x=>x.field_id==='address').value,'11 Fictional Road');
@@ -285,6 +291,48 @@ test('removal and undo are local, all remaining fields save once, conflict resol
  assert.deepEqual(h.navigation,['/documents']);
  const cancelled=reviewHarness(options);tree=cancelled.render();input(tree,'Permanent Address').props.onChangeText('Unsaved Road');tree=cancelled.render();press(tree,'Remove City').props.onPress();tree=cancelled.render();button(tree,'Cancel').props.onPress();
  assert.deepEqual(cancelled.navigation,['/documents']);assert.equal(calls.length,1);
+});
+
+test('duplicate reminder 409 is shown while keeping review open and editable',async()=>{
+ const expiry=reviewRow('expiry','expiry_date','01-01-2038','pending','2038-01-01');
+ const proposals=[{id:'expiry-reminder',title:'Licence Expiry',date:'2038-01-01',raw_date:'01-01-2038'}];
+ const h=reviewHarness({file:reviewFile,fields:[expiry],routineIds:['expiry'],reminderProposals:proposals,processingState:{stage:'completed'},
+   save:async()=>{throw new MockReconciliationError(409,'Reminder already exists.');}});
+ let tree=h.render();
+ button(tree,'Save').props.onPress();
+ await new Promise(resolve=>setImmediate(resolve));
+ tree=h.render();
+ assert.match(textOf(tree),/Reminder already exists\./);
+ assert.equal(input(tree,'Reminder title').props.editable,true);
+ assert.equal(button(tree,'Save').props.disabled,false);
+ assert.deepEqual(h.navigation,[]);
+});
+
+test('existing duplicate reminder shows inline under proposal without blocking Save',async()=>{
+ const calls=[];
+ const expiry=reviewRow('expiry','expiry_date','01-01-2038','pending','2038-01-01');
+ const name=reviewRow('name','full_name','Fictional Person','pending');
+ const proposals=[{id:'expiry-reminder',field_id:'expiry',title:'Licence Expiry',date:'2038-01-01',raw_date:'01-01-2038'}];
+ const existingReminders=[{id:'rem-1',title:'  licence   expiry ',due:remindersData.dayNumberFromIso('2038-01-01'),familyProfileId:null}];
+ const h=reviewHarness({
+   file:reviewFile,
+   fields:[name,expiry],
+   proposals:[{id:'name',state:'new',current_value:null,value:'Fictional Person'}],
+   routineIds:['name','expiry'],
+   reminderProposals:proposals,
+   existingReminders,
+   processingState:{stage:'completed'},
+   save:async(...args)=>{calls.push(args);return {saved:true};},
+ });
+ let tree=h.render();
+ assert.match(textOf(tree),/Reminder already exists\./);
+ assert.equal(button(tree,'Save').props.disabled,false);
+ button(tree,'Save').props.onPress();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0][2].reminders,[{id:'expiry-reminder',action:'remove'}]);
+ assert.deepEqual(calls[0][2].changes.find(x=>x.field_id==='name'),{field_id:'name',action:'accept',value:'Fictional Person',replace:false});
+ assert.deepEqual(h.navigation,['/documents']);
 });
 
 test('CategoryPicker renders label and dropdown in one row with muted right-aligned helper caption below', () => {
@@ -346,12 +394,12 @@ test('detected reminder is editable and removable; saving uses one batch and can
  assert.equal(calls.length,0);
  press(tree,'Remove reminder Licence expiry').props.onPress();tree=h.render();
  assert.ok(!input(tree,'Date (DD-MM-YYYY)'));
- button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
+ button(tree,'Save').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(calls[0][2].reminders,[{id:'reminder-1',action:'remove'}]);
  assert.deepEqual(calls[0][2].changes,[{field_id:'expiry',action:'accept',value:'2035-01-01',replace:false}],'expiry date is preserved internally on save');
  const accepted=reviewHarness(options);tree=accepted.render();
  input(tree,'Date (DD-MM-YYYY)').props.onChangeText('03-02-2035');tree=accepted.render();
- button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
+ button(tree,'Save').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(calls[1][2].reminders,[{id:'reminder-1',action:'accept',date:'2035-02-03'}]);
  const canceled=reviewHarness(options);tree=canceled.render();button(tree,'Cancel').props.onPress();assert.equal(calls.length,2);
 });
@@ -441,10 +489,10 @@ test('journey reminder clock time is validated and submitted with calendar date 
  assert.equal(picker.props.value,'08:45');
  assert.equal(picker.props.optional,false);
  picker.props.onChange('25:00');tree=h.render();
- button(tree,'Save Changes').props.onPress();assert.equal(calls.length,0);
+ button(tree,'Save').props.onPress();assert.equal(calls.length,0);
  tree=h.render();assert.match(textOf(tree),/Resolve the highlighted fields/);
  elements(tree).find(el=>el.type==='ReminderTimePicker').props.onChange('09:30');tree=h.render();
- button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
+ button(tree,'Save').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls.length,1);
  const reminder=calls[0][2].reminders[0];
  assert.equal(reminder.date,'2035-01-02');
@@ -463,11 +511,11 @@ test('reminder title and optional time are editable, and a past date is rejected
  assert.equal(picker.props.optional,true);
  input(tree,'Reminder title').props.onChangeText('Edited Workshop');
  input(tree,'Date (DD-MM-YYYY)').props.onChangeText('01-01-2000');
- tree=h.render();button(tree,'Save Changes').props.onPress();assert.equal(calls.length,0);
+ tree=h.render();button(tree,'Save').props.onPress();assert.equal(calls.length,0);
  tree=h.render();assert.match(textOf(tree),/future date and time/);
  input(tree,'Date (DD-MM-YYYY)').props.onChangeText('03-01-2035');
  elements(tree).find(el=>el.type==='ReminderTimePicker').props.onChange('09:30');
- tree=h.render();button(tree,'Save Changes').props.onPress();await new Promise(resolve=>setImmediate(resolve));
+ tree=h.render();button(tree,'Save').props.onPress();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls.length,1);
  assert.equal(calls[0][2].reminders[0].title,'Edited Workshop');
  assert.match(calls[0][2].reminders[0].scheduled_at,/^2035-01-03T09:30:00[+-]\d{2}:\d{2}$/);
@@ -485,12 +533,16 @@ test('review screen renders distinct Matched, New Information and Conflict statu
  assert.match(textOf(tree),/Matched/);
 });
 
-test('ReminderTimePicker displays clock icon, opens sheet, and commits selected HH:mm time',()=>{
+test('ReminderTimePicker displays 12-hour AM/PM clock, opens fixed-highlight wheel, and commits HH:mm time',()=>{
  const slots=[];
  let idx=0;
  const changes=[];
- const Picker=load('src/components/reminders/time-picker.tsx',{
-  react:{useState:initial=>{const i=idx++;if(!(i in slots))slots[i]=initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];}},
+ const mod=load('src/components/reminders/time-picker.tsx',{
+  react:{
+    useState:initial=>{const i=idx++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;}];},
+    useRef:initial=>{const i=idx++;if(!(i in slots))slots[i]={current:initial};return slots[i];},
+    useEffect:()=>{},
+  },
   'react/jsx-runtime':require('react/jsx-runtime'),
   'react-native':{Modal:'Modal',Pressable:'Pressable',ScrollView:'ScrollView',StyleSheet:{create:s=>s,absoluteFill:{},hairlineWidth:1},View:'View'},
   '@/components/button':{Button:'Button'},
@@ -498,17 +550,60 @@ test('ReminderTimePicker displays clock icon, opens sheet, and commits selected 
   '@/components/themed-text':{ThemedText:'ThemedText'},
   '@/constants/theme':{Controls:{height:48,radius:14},Spacing:{two:8,three:16,four:24},Typography:{input:{},heading:{},wordmark:{},body:{},compact:{}}},
   '@/hooks/use-theme':{useTheme:()=>({accent:'#0d9488',input:'#fff',inputBorder:'#ccc',placeholder:'#666',text:'#111',textSecondary:'#666',scrim:'rgba(0,0,0,0.4)',card:'#fff',divider:'#ddd',shadow:'#000',tile:'#eef',backgroundElement:'#f5f5f5',button:'#0f766e',onButton:'#fff'})},
- }).ReminderTimePicker;
- const render=(props={value:'08:45',optional:true,onChange:v=>changes.push(v)})=>{idx=0;return Picker(props);};
- let tree=render();
+ });
+ // 12-hour <-> 24-hour conversion edge cases including midnight and noon.
+ assert.deepEqual(mod.to12Hour('00:15'),{hour:'12',minute:'15',period:'AM'});
+ assert.deepEqual(mod.to12Hour('05:30'),{hour:'05',minute:'30',period:'AM'});
+ assert.deepEqual(mod.to12Hour('12:00'),{hour:'12',minute:'00',period:'PM'});
+ assert.deepEqual(mod.to12Hour('14:30'),{hour:'02',minute:'30',period:'PM'});
+ assert.equal(mod.to24Hour('12','15','AM'),'00:15');
+ assert.equal(mod.to24Hour('12','00','PM'),'12:00');
+ assert.equal(mod.to24Hour('02','30','PM'),'14:30');
+ assert.equal(mod.to24Hour('05','30','AM'),'05:30');
+ assert.equal(mod.formatTime12Hour('08:45'),'8:45 AM');
+ assert.equal(mod.formatTime12Hour('14:30'),'2:30 PM');
+ assert.equal(mod.formatTime12Hour('00:00'),'12:00 AM');
+ assert.equal(mod.formatTime12Hour('12:00'),'12:00 PM');
+ // Continuous circular wheel wrap and recenter helpers for hour (12) and minute (60).
+ assert.equal(mod.wrapWheelIndex(12,12),0);
+ assert.equal(mod.wrapWheelIndex(-1,12),11);
+ assert.equal(mod.wrapWheelIndex(60,60),0);
+ assert.equal(mod.wrapWheelIndex(-1,60),59);
+ assert.equal(mod.recenterWheelIndex(0,60),120);
+ assert.equal(mod.recenterWheelIndex(120,60),120);
+ assert.equal(mod.recenterWheelIndex(180,60),120);
+ assert.equal(mod.recenterWheelIndex(119,60),179);
+ assert.equal(mod.recenterWheelIndex(59,60),179);
+ assert.equal(mod.recenterWheelIndex(24,12),24);
+ assert.equal(mod.recenterWheelIndex(36,12),24);
+ assert.equal(mod.recenterWheelIndex(23,12),35);
+
+ const render=(props={value:'08:45',optional:true,onChange:v=>changes.push(v)})=>{idx=0;return mod.ReminderTimePicker(props);};
+ const renderWithWheels=(props)=>{
+   let tree=render(props);
+   // Render function component WheelColumn children so their Pressable items can be inspected.
+   const expand=node=>{
+     if(!node||typeof node!=='object')return node;
+     if(Array.isArray(node))return node.map(expand);
+     if(typeof node.type==='function')return expand(node.type(node.props));
+     if(node.props?.children)return {...node,props:{...node.props,children:expand(node.props.children)}};
+     return node;
+   };
+   return expand(tree);
+ };
+ let tree=renderWithWheels();
  assert.ok(collectElements(tree).some(el=>el.type==='Glyph'&&el.props.ios==='clock'));
- assert.match(textOf(tree),/08:45/);
- press(tree,'Reminder time: 08:45').props.onPress();
- tree=render();
- press(tree,'Hour 14').props.onPress();
- tree=render();
+ assert.match(textOf(tree),/8:45 AM/);
+ press(tree,'Reminder time: 8:45 AM').props.onPress();
+ tree=renderWithWheels();
+ // Ensure fixed selection highlight exists (pointerEvents="none") and wheels use 12-hour AM/PM.
+ assert.ok(collectElements(tree).some(el=>el.props?.pointerEvents==='none'));
+ press(tree,'Hour 02').props.onPress();
+ tree=renderWithWheels();
  press(tree,'Minute 30').props.onPress();
- tree=render();
+ tree=renderWithWheels();
+ press(tree,'Period PM').props.onPress();
+ tree=renderWithWheels();
  button(tree,'Set Time').props.onPress();
  assert.deepEqual(changes,['14:30']);
 });

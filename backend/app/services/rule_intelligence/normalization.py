@@ -17,6 +17,22 @@ class Normalized:
 CURRENCIES = r"USD|INR|EUR|GBP|JPY|CAD|AUD|CHF|AED|SGD|NZD|ZAR|CNY|HKD|SEK|NOK|DKK|BRL|MXN|PKR|BDT|LKR"
 CURRENCY_SYMBOLS = {"₹": "INR", "€": "EUR", "£": "GBP", "US$": "USD"}
 EMAIL = r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+LOCATION_FIELDS = frozenset({
+    "city", "district", "taluk", "state", "country",
+    "locality", "landmark", "post_office", "house", "street",
+    "place_of_birth", "place_of_issue", "place_of_supply", "branch",
+    "constituency", "polling_station",
+    "boarding_point", "dropping_point", "journey_origin", "destination",
+})
+ADDRESS_FIELDS = frozenset({
+    "address_line", "permanent_address", "current_address", "mailing_address",
+})
+_LOCATION_EDGE_CHARS = " \t\n\r:;|,،、"
+
+
+def strip_location_punctuation(value: str) -> str:
+    """Trim surrounding whitespace and stray edge punctuation while keeping internal commas."""
+    return value.strip(_LOCATION_EDGE_CHARS)
 
 
 def clean(value: str) -> str:
@@ -111,6 +127,8 @@ def location_key(value: str | None) -> str | None:
 
 def normalize(kind: str, raw: str) -> Normalized | None:
     value = clean(raw).strip(" :;|")
+    if kind in {"location", "address"}:
+        value = strip_location_punctuation(value)
     if not value or len(value) > 500 or value.casefold() in {"n/a", "na", "none", "nil", "unknown", "not available", "-", "--", "tbd", "sample", "null"}:
         return None
     if kind == "date":

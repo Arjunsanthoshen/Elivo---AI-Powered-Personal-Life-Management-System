@@ -42,6 +42,16 @@ class VaultFeatures(unittest.TestCase):
         from app.services.document_deadlines import proposals
         self.assertEqual(proposals(document, fields), [])
 
+    def test_vehicle_insurance_and_fitness_validity_create_document_reminders(self):
+        from app.services.document_deadlines import proposals
+        doc = self.db.document({"document_classification": "vehicle_registration_certificate",
+                                "insurance_valid_until": "2036-04-05", "fitness_valid_until": "2037-05-06",
+                                VERSION_FIELD: ENGINE_VERSION})
+        document, _, fields = reconciliation.document_review(self.db, OWNER, doc)
+        found = proposals(document, fields)
+        self.assertEqual({row["title"] for row in found}, {"Insurance Expiry", "Fitness Expiry"})
+        self.assertEqual({row["date"] for row in found}, {"2036-04-05", "2037-05-06"})
+
     def test_skip_matching_and_metadata_but_not_conflicts_or_ambiguity(self):
         matching = self.document({"full_name": "FICTIONAL PERSON", "issue_date": "2025-01-01", "page_count": "2"})
         self.assertFalse(reconciliation.review_document(self.db, OWNER, matching)["needs_review"])

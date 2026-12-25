@@ -4,6 +4,8 @@ import { ProfileProvider } from '@/components/profile/provider';
 import { useSession } from '@/auth/session';
 import { VaultProvider } from '@/components/documents/vault';
 import { FoodLogProvider } from '@/components/food/store';
+import { NotificationCenterProvider } from '@/components/notifications/store';
+import { NotificationToastHost } from '@/components/notifications/toast';
 import { ReminderProvider } from '@/components/reminders/store';
 import { PreferencesProvider, usePreferences } from '@/components/dashboard/preferences';
 
@@ -15,13 +17,16 @@ export default function AppGroupLayout() {
   return (
     <ProfileProvider key={session.user.id} user={session.user}>
       <PreferencesProvider key={session.user.id}>
-        <ReminderProvider>
-          <VaultProvider key={session.user.id}>
-            <FoodLogProvider>
-              <AppStack />
-            </FoodLogProvider>
-          </VaultProvider>
-        </ReminderProvider>
+        <NotificationCenterProvider key={session.user.id}>
+          <ReminderProvider>
+            <VaultProvider key={session.user.id}>
+              <FoodLogProvider>
+                <AppStack />
+                <NotificationToastHost />
+              </FoodLogProvider>
+            </VaultProvider>
+          </ReminderProvider>
+        </NotificationCenterProvider>
       </PreferencesProvider>
     </ProfileProvider>
   );

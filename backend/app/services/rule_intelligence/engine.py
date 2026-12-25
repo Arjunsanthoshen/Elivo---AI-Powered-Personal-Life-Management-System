@@ -8,9 +8,17 @@ import re
 from app.services.text_extraction import ExtractedPage, extract_pages
 from .catalog import DOCUMENT_RULES, FIELD_RULES, LAB_ALIASES, DocumentRule, FieldRule
 from .models import Analysis, Classification, Conflict, Field, Source
-from .normalization import clean, money_parts, normalize, location_key
+from .normalization import (
+    ADDRESS_FIELDS,
+    LOCATION_FIELDS,
+    clean,
+    location_key,
+    money_parts,
+    normalize,
+    strip_location_punctuation,
+)
 from .deadlines import DEADLINE_LABELS, DATE_PATTERN, TIME_PATTERN, EVENT_CONTEXT, HISTORICAL_CONTEXT
-from .indian_documents import parse_indian_document
+from .indian_documents import clean_aadhaar_address, parse_indian_document, split_aadhaar_care_of
 
 MAX_TEXT_CHARS = 1_000_000
 MIN_CLASS_SCORE = 5
@@ -242,6 +250,17 @@ class Extractor:
             confidence: float, section: str | None = None, qualifier: str | None = None,
             header: str | None = None, evidence_transform: bool = False) -> None:
         value = value.strip(" \t\n:;|")
+        if self.subtype == "aadhaar" and rule.name == "address_line":
+            cleaned_value = clean_aadhaar_address(value)
+            if not cleaned_value:
+                return
+            value = cleaned_value
+        elif self.subtype == "aadhaar" and rule.name == "care_of":
+            value, _ = split_aadhaar_care_of(value)
+            if not value:
+                return
+        if rule.name in LOCATION_FIELDS or rule.name in ADDRESS_FIELDS or rule.kind in {"location", "address"}:
+            value = strip_location_punctuation(value)
         if not value or (not evidence_transform and value not in evidence):
             return
         validation = normalize(rule.kind, value)

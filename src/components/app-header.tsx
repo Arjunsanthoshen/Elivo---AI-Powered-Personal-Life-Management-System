@@ -4,11 +4,11 @@ import { useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { HelpContent } from '@/components/dashboard/help';
 import { NavigationDrawer } from '@/components/navigation-drawer';
-import { Dialog, Row } from '@/components/dashboard/controls';
+import { Dialog } from '@/components/dashboard/controls';
 import { Logout } from '@/components/dashboard/logout';
-import { usePreferences } from '@/components/dashboard/preferences';
-import { formatDate } from '@/components/reminders/data';
-import { useReminders } from '@/components/reminders/store';
+import { useVault } from '@/components/documents/vault';
+import { NotificationCenterModal } from '@/components/notifications/center';
+import { useNotifications } from '@/components/notifications/store';
 import { ThemedText } from '@/components/themed-text';
 import { Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -19,13 +19,8 @@ export function AppHeader({ back }: { back?: boolean }) {
   const theme = useTheme();
   const pathname = usePathname();
   const [panel, setPanel] = useState<Panel | null>(null);
-  const { prefs, read, markRead } = usePreferences();
-  const { items } = useReminders();
-  const upcoming = items
-    .filter((item) => !item.completed)
-    .sort((a, b) => a.due - b.due)
-    .slice(0, 3);
-  const unread = prefs.notifications && !read && upcoming.length > 0;
+  const { unreadCount, refresh: refreshNotifications } = useNotifications();
+  const { startProcessing } = useVault();
   const close = () => setPanel(null);
   function show(value: Panel) {
     Keyboard.dismiss();
@@ -91,11 +86,11 @@ export function AppHeader({ back }: { back?: boolean }) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
-              unread ? `Notifications, ${upcoming.length} unread` : 'Notifications'
+              unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'
             }
             style={styles.action}
             onPress={() => {
-              markRead();
+              void refreshNotifications();
               show('Notifications');
             }}>
             <Image
@@ -103,11 +98,12 @@ export function AppHeader({ back }: { back?: boolean }) {
               tintColor={theme.icon}
               style={styles.icon}
             />
-            {unread && (
+            {unreadCount > 0 && (
               <View
+                accessibilityLabel="Unread notifications"
                 style={[
-                  styles.dot,
-                  { backgroundColor: theme.unread, borderColor: theme.background },
+                  styles.unreadDot,
+                  { backgroundColor: theme.error, borderColor: theme.background },
                 ]}
               />
             )}
@@ -123,30 +119,16 @@ export function AppHeader({ back }: { back?: boolean }) {
         />
       ) : panel === 'Logout' ? (
         <Logout close={close} />
+      ) : panel === 'Notifications' ? (
+        <NotificationCenterModal
+          visible
+          onClose={close}
+          onRetryDocument={(documentId) => startProcessing(documentId)}
+        />
       ) : (
         panel && (
           <Dialog title={panel} close={close}>
-            {panel === 'Help & Support' ? (
-              <HelpContent />
-            ) : (
-              <>
-                <ThemedText type="small">
-                  Reminder alerts • {prefs.notifications ? 'Alerts enabled' : 'Alerts muted'}
-                </ThemedText>
-                {!upcoming.length && <ThemedText>No pending reminders.</ThemedText>}
-                {upcoming.map(({ id, title, due }) => (
-                  <Row
-                    key={id}
-                    title={title}
-                    detail={formatDate(due)}
-                    onPress={() => {
-                      close();
-                      router.push({ pathname: '/reminders/details', params: { id } });
-                    }}
-                  />
-                ))}
-              </>
-            )}
+            <HelpContent />
           </Dialog>
         )
       )}
@@ -162,13 +144,13 @@ const styles = StyleSheet.create({
   },
   action: { height: 48, width: 48, justifyContent: 'center', alignItems: 'center' },
   icon: { width: 22, height: 22 },
-  dot: {
+  unreadDot: {
     position: 'absolute',
     top: 9,
-    right: 8,
+    right: 9,
     width: 10,
     height: 10,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderRadius: 5,
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 6 },

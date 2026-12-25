@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Keyboard, Pressable, TextInput, View } from 'react-native';
 import { Button } from '@/components/button';
 import { Dialog } from '@/components/dashboard/controls';
@@ -9,6 +9,8 @@ import { Icon, ModuleScreen, styles } from '@/components/module-screen';
 import { Calendar } from '@/components/reminders/calendar';
 import { formatDate, newReminder, reminderClock, timings, today, type Reminder } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
+import { shouldShowNotificationWarning } from '@/components/reminders/notifications';
+import { ReminderTimePicker } from '@/components/reminders/time-picker';
 import { openFile, Options, Row } from '@/components/reminders/ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
@@ -18,10 +20,25 @@ import { useAppearance, useTheme } from '@/hooks/use-theme';
 type Selector = 'date' | 'timing' | 'document';
 export default function ReminderDetails() {
   const { id, review } = useLocalSearchParams<{ id?: string; review?: string }>();
-  const { items, deadlines, save, remove } = useReminders();
+  const {
+    items,
+    deadlines,
+    save,
+    remove,
+    notificationsEnabled,
+    notificationPermission,
+    notificationPermissionInfo,
+    requestNotificationPermission,
+    openNotificationSettings,
+  } = useReminders();
   const existing = items.find((item) => item.id === id);
   const deadline = deadlines.find((item) => item.id === id);
-  const [draft, setDraft] = useState(() => existing ?? deadline ?? newReminder(today()));
+  const [draft, setDraft] = useState<Reminder>(() => {
+    const base = existing ?? deadline ?? newReminder(today());
+    const clock = reminderClock(base);
+    return clock ? { ...base, time: clock } : base;
+  });
+  const timingTouched = useRef(false);
   const [selector, setSelector] = useState<Selector | null>(null);
   const theme = useTheme();
   const { scheme } = useAppearance();
@@ -96,8 +113,43 @@ export default function ReminderDetails() {
             returnKeyType="done"
           />
         </Row>
-        <Row icon="date" label="Due Date" expanded={selector === 'date'} onPress={() => toggle('date')}>
-          <ThemedText style={styles.label}>{formatDate(draft.due)}{reminderClock(draft) ? ` · ${reminderClock(draft)}` : ''}</ThemedText>
+        <Row icon="date" label="Due Date & Time" expanded={selector === 'date'}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Due date: ${formatDate(draft.due)}`}
+              accessibilityState={{ expanded: selector === 'date' }}
+              disabled={saving || deleting}
+              onPress={() => toggle('date')}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                minHeight: 44,
+                justifyContent: 'center',
+                paddingHorizontal: 12,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: selector === 'date' ? theme.accent : theme.inputBorder,
+                backgroundColor: theme.input,
+              }}>
+              <ThemedText style={styles.label}>{formatDate(draft.due)}</ThemedText>
+            </Pressable>
+            <ReminderTimePicker
+              label="Reminder time"
+              value={draft.time ?? ''}
+              optional
+              disabled={saving || deleting}
+              onChange={(time) =>
+                setDraft((previous) => ({
+                  ...previous,
+                  time,
+                  ...(time && (previous.timing === 'None' || (!previous.persisted && !timingTouched.current && previous.timing === '1 day before due date'))
+                    ? { timing: 'On due date' }
+                    : {}),
+                }))
+              }
+            />
+          </View>
         </Row>
         {selector === 'date' && <Calendar value={draft.due} select={(due) => select({ due })} />}
         <Row icon="file" label="Linked Document">
@@ -154,7 +206,11 @@ export default function ReminderDetails() {
           <Options
             options={timings}
             selected={draft.timing}
-            choose={(index) => select({ timing: timings[index] })}
+            choose={(index) => {
+              timingTouched.current = true;
+              const nextTiming = timings[index];
+              select(nextTiming === 'None' ? { timing: nextTiming, time: '' } : { timing: nextTiming });
+            }}
           />
         )}
         <Row icon="note" label="Notes (Optional)">
@@ -226,9 +282,32 @@ export default function ReminderDetails() {
           <Button label={deleting ? 'Deleting…' : 'Confirm Deletion'} disabled={deleting} onPress={() => void confirmRemove()} />
         </Dialog>
       )}
-      <ThemedText themeColor="textSecondary" style={Typography.caption}>
-        Reminders are available for this session. Notifications are off.
-      </ThemedText>
+      <View style={{ gap: 8 }}>
+        <ThemedText
+          themeColor="textSecondary"
+          style={shouldShowNotificationWarning(notificationsEnabled, notificationPermission) ? [Typography.input, { lineHeight: 21 }] : Typography.caption}>
+          {!notificationsEnabled
+            ? 'Reminders are synced to your account. Notifications are off in Settings.'
+            : notificationPermission === 'denied'
+              ? notificationPermissionInfo?.canAskAgain
+                ? 'Reminders are synced to your account, but notifications remain disabled. Allow notifications to receive alerts.'
+                : 'Enable notifications in your device settings to get reminder alerts.'
+              : notificationPermission === 'granted'
+                ? 'Reminders are synced to your account with local alerts enabled.'
+                : 'Reminders are synced to your account. You will be asked for permission when saving a reminder that needs an alert.'}
+        </ThemedText>
+        {shouldShowNotificationWarning(notificationsEnabled, notificationPermission) && (
+          <Button
+            label={notificationPermissionInfo?.canAskAgain ? 'Allow Notifications' : 'Open Settings'}
+            variant="outline"
+            onPress={() =>
+              void (notificationPermissionInfo?.canAskAgain
+                ? requestNotificationPermission()
+                : openNotificationSettings())
+            }
+          />
+        )}
+      </View>
     </ModuleScreen>
   );
 }

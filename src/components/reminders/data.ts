@@ -1,4 +1,4 @@
-import { formatDayNumber } from '@/lib/date';
+import { formatDayNumber, localDateTimeWithOffset } from '@/lib/date';
 
 // Calendar days, independent of daylight saving or the device's UTC offset.
 const dayMs = 86400000;
@@ -37,6 +37,9 @@ export function today() {
 export function dayDate(day: number) {
   return new Date(day * dayMs);
 }
+export function dayNumberToIso(day: number): string {
+  return new Date(day * dayMs).toISOString().slice(0, 10);
+}
 export function formatDate(day: number) {
   return formatDayNumber(day);
 }
@@ -49,6 +52,71 @@ export const timings = [
   '14 days before due date',
   'None',
 ] as const;
+const timingOffsets = [0, 1, 3, 7, 14] as const;
+export function timingOffsetDays(timing: (typeof timings)[number]): number | null {
+  const index = timings.indexOf(timing);
+  return index >= 0 && index < timingOffsets.length ? timingOffsets[index] : null;
+}
+export function isDateOnlyReminderAt(scheduledAt?: string | null): boolean {
+  if (!scheduledAt) return false;
+  const parsed = new Date(scheduledAt);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return (
+    parsed.getUTCHours() === 0
+    && parsed.getUTCMinutes() === 0
+    && parsed.getUTCSeconds() === 0
+    && parsed.getUTCMilliseconds() === 0
+  );
+}
+
+/**
+ * Mark an explicitly selected wall-clock reminder time with a 1 ms sub-second
+ * sentinel so it never collides with the 00:00:00.000Z date-only placeholder
+ * (for example, 05:30 AM in Asia/Kolkata, 00:00 in UTC, or 19:00 in UTC-5).
+ */
+export function withExplicitTimeMarker(localIsoWithOffset: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(\.\d+)?([+-]\d{2}:\d{2}|Z)$/.exec(localIsoWithOffset.trim());
+  if (!match) return localIsoWithOffset;
+  if (match[2] && Number(match[2].slice(1)) !== 0) return localIsoWithOffset.trim();
+  return `${match[1]}.001${match[3]}`;
+}
+
+export function buildReminderAt(item: Reminder, existing?: Reminder): string | null {
+  const offset = timingOffsetDays(item.timing);
+  if (offset === null) return null;
+  const trimmedTime = item.time?.trim();
+  if (trimmedTime) {
+    const targetIso = dayNumberToIso(item.due - offset);
+    const scheduled = localDateTimeWithOffset(targetIso, trimmedTime);
+    if (!scheduled) throw new Error('Select a valid time.');
+    return withExplicitTimeMarker(scheduled);
+  }
+  if (item.time === '') {
+    return new Date((item.due - offset) * dayMs).toISOString();
+  }
+  if (existing && existing.timing === item.timing && existing.scheduledAt) {
+    const clock = reminderClock(existing);
+    if (item.due === existing.due) return existing.scheduledAt;
+    if (clock) {
+      const targetIso = dayNumberToIso(item.due - offset);
+      const scheduled = localDateTimeWithOffset(targetIso, clock);
+      if (!scheduled) throw new Error('Select a valid time.');
+      return withExplicitTimeMarker(scheduled);
+    }
+  }
+  return new Date((item.due - offset) * dayMs).toISOString();
+}
+
+export function timingFromScheduledAt(due: number, scheduledAt?: string | null): (typeof timings)[number] {
+  if (!scheduledAt) return 'None';
+  const parsed = new Date(scheduledAt);
+  if (Number.isNaN(parsed.getTime())) return 'None';
+  const scheduledDay = isDateOnlyReminderAt(scheduledAt)
+    ? Math.floor(parsed.getTime() / dayMs)
+    : dayNumber(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+  const index = timingOffsets.indexOf((due - scheduledDay) as (typeof timingOffsets)[number]);
+  return index >= 0 ? timings[index] : 'On due date';
+}
 export type Reminder = {
   id: string;
   title: string;
@@ -62,6 +130,7 @@ export type Reminder = {
   reviewed?: boolean;
   persisted?: boolean;
   scheduledAt?: string;
+  time?: string;
   reminderType?: string;
 };
 
@@ -111,11 +180,18 @@ export function groupReminders(items: Reminder[], completed: boolean, day: numbe
 }
 
 export function reminderClock(item: Reminder): string | undefined {
-  if (item.reminderType !== 'journey' || !item.scheduledAt) return undefined;
+  if (item.time?.trim()) {
+    const match = /^(\d{2}):(\d{2})$/.exec(item.time.trim());
+    if (match && Number(match[1]) <= 23 && Number(match[2]) <= 59) return item.time.trim();
+  }
+  if (!item.scheduledAt) return undefined;
   const date = new Date(item.scheduledAt);
   if (Number.isNaN(date.getTime())) return undefined;
-  // Date-only proposals use midnight UTC; show a clock time only when a
-  // separate scheduled journey time is stored.
-  if (date.toISOString() === dayDate(item.due).toISOString()) return undefined;
-  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  // Date-only proposals and day-offset timings store 00:00:00.000Z placeholders.
+  // Explicit selected times carry a 1 ms marker or non-zero UTC time component.
+  if (isDateOnlyReminderAt(item.scheduledAt)) {
+    return undefined;
+  }
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

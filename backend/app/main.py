@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
-from app.routers import documents, food, health, reconciliation
+from app.routers import documents, food, health, notifications, reconciliation, reminders
 
 settings = get_settings()
 
@@ -33,6 +33,8 @@ app.include_router(health.router)
 app.include_router(food.router)
 app.include_router(documents.router)
 app.include_router(reconciliation.router)
+app.include_router(reminders.router)
+app.include_router(notifications.router)
 
 
 @app.get("/health")

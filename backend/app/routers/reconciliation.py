@@ -185,6 +185,11 @@ def save_review(document_id: UUID, body: BatchReview, response: Response,
             raise HTTPException(422, "Invalid review transaction. Reload and check your edits.") from None
         if getattr(exc, "code", None) == "42501":
             raise HTTPException(403, "Insufficient permissions to save this review.") from None
+        if getattr(exc, "code", None) == "23505" and (
+            getattr(exc, "message", "") == "Reminder already exists."
+            or any(name in str(exc) for name in ("reminders_personal_title_date_unique", "reminders_family_title_date_unique"))
+        ):
+            raise HTTPException(409, "Reminder already exists.") from None
         if getattr(exc, "code", None) == "40001":
             raise HTTPException(409, "The document or trusted values changed. Reload and review again.") from None
         if getattr(exc, "code", None) == "23502" and "reminder_type" in getattr(exc, "message", ""):

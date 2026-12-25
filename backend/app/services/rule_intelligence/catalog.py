@@ -203,7 +203,7 @@ FIELD_RULES = (
     field("last_name", "last name|surname|family name", "name"),
     field("father_name", "father's name|father name|name of father|parent name|parent's name|father name as per records", "name"),
     field("mother_name", "mother's name|mother name|name of mother", "name"),
-    field("date_of_birth", "date of birth|birth date|birthdate|dob|d0b|d.o.b|born on", "date"),
+    field("date_of_birth", "date of birth/dob|date of birth / dob|dob/date of birth|dob / date of birth|जन्म तिथि/dob|जन्म तिथि / dob|date of birth|birth date|birthdate|dob|d0b|d.o.b|born on", "date"),
     field("gender", "gender|sex", "gender"),
     field("nationality", "nationality|citizenship"),
     field("place_of_birth", "place of birth|birthplace"),

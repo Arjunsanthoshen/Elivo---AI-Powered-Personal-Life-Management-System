@@ -1,11 +1,12 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback } from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, View } from 'react-native';
 import { Button } from '@/components/button';
 import { EmptyState } from '@/components/empty-state';
 import { Icon, icons, ModuleScreen, styles } from '@/components/module-screen';
 import { dueCountdownLabel, formatDate, groupReminders, reminderClock, today } from '@/components/reminders/data';
 import { useReminders } from '@/components/reminders/store';
+import { shouldShowNotificationWarning } from '@/components/reminders/notifications';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -17,7 +18,19 @@ const shortcuts = [
 ] as const;
 
 export default function Reminders() {
-  const { items, completed, setCompleted, refresh, error } = useReminders();
+  const {
+    items,
+    completed,
+    setCompleted,
+    refresh,
+    loading,
+    error,
+    notificationsEnabled,
+    notificationPermission,
+    notificationPermissionInfo,
+    requestNotificationPermission,
+    openNotificationSettings,
+  } = useReminders();
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   const theme = useTheme();
   const card = useCardStyle();
@@ -40,7 +53,33 @@ export default function Reminders() {
           onPress={() => router.push('/reminders/details')}
         />
       }>
-      {error && <ThemedText themeColor="error">{error}</ThemedText>}
+      {error && (
+        <View style={{ gap: 8 }}>
+          <ThemedText accessibilityRole="alert" themeColor="error">{error}</ThemedText>
+          <Button label="Retry" variant="outline" onPress={() => void refresh()} />
+        </View>
+      )}
+      {shouldShowNotificationWarning(notificationsEnabled, notificationPermission) && items.some(item => !item.completed && item.timing !== 'None') && (
+        <View style={[card, { padding: Spacing.three, gap: Spacing.two }]}>
+          <ThemedText style={{ fontSize: 16, lineHeight: 22, fontWeight: '700' }}>
+            {notificationPermissionInfo?.canAskAgain ? 'Notifications are disabled' : 'Turn on notifications'}
+          </ThemedText>
+          <ThemedText themeColor="textSecondary" style={[Typography.input, { lineHeight: 21 }]}>
+            {notificationPermissionInfo?.canAskAgain
+              ? 'Allow notifications so Elivo can alert you before upcoming reminders.'
+              : 'Enable notifications in your device settings to get reminder alerts.'}
+          </ThemedText>
+          <Button
+            label={notificationPermissionInfo?.canAskAgain ? 'Allow Notifications' : 'Open Settings'}
+            variant="outline"
+            onPress={() =>
+              void (notificationPermissionInfo?.canAskAgain
+                ? requestNotificationPermission()
+                : openNotificationSettings())
+            }
+          />
+        </View>
+      )}
       <View
         style={{
           flexDirection: 'row',
@@ -113,7 +152,12 @@ export default function Reminders() {
           </View>
         </View>
       ))}
-      {!groups.length && (
+      {loading && !items.length && (
+        <View style={[styles.center, { paddingVertical: 24 }]}>
+          <ActivityIndicator color={theme.accent} accessibilityLabel="Loading reminders" />
+        </View>
+      )}
+      {!loading && !groups.length && !error && (
         completed ? (
           <EmptyState
             ios="checkmark.circle"

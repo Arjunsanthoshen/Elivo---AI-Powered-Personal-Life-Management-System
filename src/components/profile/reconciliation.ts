@@ -72,7 +72,8 @@ async function request<T>(owner: string, path: string, body?: object): Promise<T
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       const detail = payload?.detail;
-      const message = response.status === 409 ? 'The document or trusted value changed. Reload the review before saving.'
+      const message = response.status === 409
+        ? (detail === 'Reminder already exists.' ? detail : 'The document or trusted value changed. Reload the review before saving.')
         : response.status === 422 ? (typeof detail?.message === 'string' ? detail.message : 'Enter valid, unambiguous values before saving.')
         : response.status === 404 ? (detail === 'Not Found' ? 'The backend is missing the reconciliation route. Restart the current backend.' : 'Document or profile information is unavailable.')
         : response.status === 503 && typeof detail === 'string' ? detail : 'Couldn’t reconcile extracted information. Try again.';

@@ -85,7 +85,7 @@ def _title(kind, name, fields):
     if name == "event_date":
         context = _value(fields, "event_context")
         return f"{context.title()} Reminder" if context else "Upcoming Event"
-    if name in {"non_transport_valid_until", "transport_valid_until"}:
+    if name in {"non_transport_valid_until", "transport_valid_until", "insurance_valid_until", "fitness_valid_until"}:
         return label
     if document_type:
         return f"{document_type} {label}"

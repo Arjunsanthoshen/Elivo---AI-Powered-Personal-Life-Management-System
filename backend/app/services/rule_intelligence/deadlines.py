@@ -4,6 +4,8 @@ DEADLINE_LABELS = {
     "expiry_date": "Expiry",
     "non_transport_valid_until": "Non-transport Licence Expiry",
     "transport_valid_until": "Transport Licence Expiry",
+    "insurance_valid_until": "Insurance Expiry",
+    "fitness_valid_until": "Fitness Expiry",
     "due_date": "Payment Due",
     "deadline": "Submission Deadline",
     "renewal_date": "Renewal",
@@ -16,7 +18,7 @@ DEADLINE_LABELS = {
     "event_date": "Event",
 }
 
-EXPIRY_FIELDS = frozenset({"expiry_date", "non_transport_valid_until", "transport_valid_until"})
+EXPIRY_FIELDS = frozenset({"expiry_date", "non_transport_valid_until", "transport_valid_until", "insurance_valid_until", "fitness_valid_until"})
 
 # Full dates with an explicit year only. Numeric ambiguity remains the
 # normalizer's responsibility.

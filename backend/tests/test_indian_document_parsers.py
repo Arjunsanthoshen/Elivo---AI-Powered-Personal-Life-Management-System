@@ -244,6 +244,201 @@ class IndianDocumentParserTests(unittest.TestCase):
         self.assertNotIn("KL07AB1234", suggested_document_filename(fields))
         self.assertEqual(suggested_document_filename([{"field_name": "document_classification", "field_value": "pan_card"}]), "pan-card.pdf")
 
+    def test_aadhaar_separates_dob_care_of_and_residential_address(self):
+        cases = (
+            (
+                "without_address_header",
+                "GOVERNMENT OF INDIA\nAADHAAR\nDate of Birth/DOB: 04/01/2006\n"
+                "C/O: Santhosh Kumar E N\nChaithram, Punnol",
+                "Chaithram, Punnol",
+            ),
+            (
+                "with_address_header_and_multiline",
+                "GOVERNMENT OF INDIA\nAADHAAR\nAddress:\nDate of Birth/DOB: 04/01/2006\n"
+                "C/O: Santhosh Kumar E N\nChaithram, Punnol\nThalassery, Kannur\nKerala - 670102",
+                "Chaithram, Punnol Thalassery, Kannur Kerala - 670102",
+            ),
+            (
+                "address_inline_care_of_then_lines",
+                "GOVERNMENT OF INDIA\nAADHAAR\nDate of Birth/DOB: 04/01/2006\n"
+                "Address: C/O: Santhosh Kumar E N\nChaithram, Punnol\nThalassery, Kannur\nKerala - 670102",
+                "Chaithram, Punnol Thalassery, Kannur Kerala - 670102",
+            ),
+            (
+                "address_inline_care_of_comma_separated",
+                "GOVERNMENT OF INDIA\nAADHAAR\nDate of Birth / DOB: 04/01/2006\n"
+                "Address: C/O: Santhosh Kumar E N, Chaithram, Punnol, 670102",
+                "Chaithram, Punnol, 670102",
+            ),
+            (
+                "care_of_inline_comma_without_address_header",
+                "GOVERNMENT OF INDIA\nAADHAAR\nDOB/Date of Birth: 04/01/2006\n"
+                "C/O: Santhosh Kumar E N, Chaithram, Punnol, 670102",
+                "Chaithram, Punnol, 670102",
+            ),
+        )
+        for name, text, expected_address in cases:
+            with self.subTest(case=name):
+                page = ExtractedPage(1, text, "ocr")
+                analysis = analyze_pages([page])
+                self.assertEqual(analysis.classification.effective_type, "aadhaar")
+                actual = values(analysis)
+                self.assertEqual(actual.get("date_of_birth"), "2006-01-04")
+                self.assertEqual(actual.get("care_of"), "Santhosh Kumar E N")
+                self.assertEqual(actual.get("address_line"), expected_address)
+                self.assertEqual([c for c in analysis.conflicts if c.field_name == "address_line"], [])
+                for leaked in ("dob", "date of birth", "04/01/2006", "c/o", "santhosh kumar"):
+                    self.assertNotIn(leaked, actual["address_line"].casefold())
+                rows = field_rows({"id": str(uuid4()), "owner_user_id": str(uuid4())}, [page], analysis)
+                row_map = {r["field_name"]: r["normalized_value"] for r in rows}
+                self.assertEqual(row_map.get("date_of_birth"), "2006-01-04")
+                self.assertEqual(row_map.get("care_of"), "Santhosh Kumar E N")
+                self.assertEqual(row_map.get("address_line"), expected_address)
+
+    def test_aadhaar_address_header_with_only_dob_and_care_of_emits_no_address(self):
+        text = (
+            "GOVERNMENT OF INDIA\nAADHAAR\nAddress:\n"
+            "Date of Birth/DOB: 04/01/2006\nC/O: Santhosh Kumar E N"
+        )
+        page = ExtractedPage(1, text, "ocr")
+        analysis = analyze_pages([page])
+        actual = values(analysis)
+        self.assertEqual(actual.get("date_of_birth"), "2006-01-04")
+        self.assertEqual(actual.get("care_of"), "Santhosh Kumar E N")
+        self.assertNotIn("address_line", actual)
+        rows = field_rows({"id": str(uuid4()), "owner_user_id": str(uuid4())}, [page], analysis)
+        row_names = {r["field_name"] for r in rows}
+        self.assertNotIn("address_line", row_names)
+
+    def test_aadhaar_address_stops_before_embedded_dob_or_care_of(self):
+        text = (
+            "GOVERNMENT OF INDIA\nAADHAAR\nAddress:\n"
+            "Chaithram, Punnol\nC/O: Santhosh Kumar E N\nThalassery, Kannur"
+        )
+        page = ExtractedPage(1, text, "ocr")
+        analysis = analyze_pages([page])
+        actual = values(analysis)
+        self.assertEqual(actual.get("care_of"), "Santhosh Kumar E N")
+        self.assertEqual(actual.get("address_line"), "Chaithram, Punnol")
+        for leaked in ("c/o", "santhosh kumar"):
+            self.assertNotIn(leaked, actual["address_line"].casefold())
+
+    def test_location_fields_strip_trailing_commas_and_preserve_address_commas(self):
+        cases = (
+            (
+                "aadhaar",
+                "GOVERNMENT OF INDIA\nAADHAAR\n"
+                "C/O: Santhosh Kumar E N, Chaithram, Punnol, \n"
+                "Locality: Punnol, \nLandmark: Near Park,\n"
+                "VTC: Thalassery, \nSub-District: Thalassery , \n"
+                "District: Kannur,\nState: Kerala , , \n"
+                "Country: India,\nPost Office: Punnol, \nPIN: 670102",
+                {
+                    "address_line": "Chaithram, Punnol",
+                    "locality": "Punnol",
+                    "landmark": "Near Park",
+                    "city": "Thalassery",
+                    "taluk": "Thalassery",
+                    "district": "Kannur",
+                    "state": "Kerala",
+                    "country": "India",
+                    "post_office": "Punnol",
+                },
+            ),
+            (
+                "voter_id",
+                "ELECTOR PHOTO IDENTITY CARD\nEPIC No: ZZZ0000001\n"
+                "Name: Fictional Rao\nConstituency: Example North, \n"
+                "Polling Station: Example School,\n"
+                "Address: 12 Sample Road, Punnol, Kannur,",
+                {
+                    "constituency": "Example North",
+                    "polling_station": "Example School",
+                    "address_line": "12 Sample Road, Punnol, Kannur",
+                },
+            ),
+            (
+                "passport",
+                "REPUBLIC OF INDIA\nPASSPORT\nPassport No: Z0000001\n"
+                "Place of Birth: Kannur, \nPlace of Issue: Kozhikode,\n"
+                "Address: 10 Hill View, Thalassery,",
+                {
+                    "place_of_birth": "Kannur",
+                    "place_of_issue": "Kozhikode",
+                    "address_line": "10 Hill View, Thalassery",
+                },
+            ),
+            (
+                "driving_licence",
+                "DRIVING LICENCE\nDL No: MH12 20200012345\n"
+                "Address: 14 Sample Nagar, Pune, \nCity: Pune,\nState: Maharashtra ,",
+                {
+                    "address_line": "14 Sample Nagar, Pune",
+                    "city": "Pune",
+                    "state": "Maharashtra",
+                },
+            ),
+            (
+                "travel_ticket",
+                "BUS TICKET\nTicket Number: TKT-101\n"
+                "From: Kannur, \nTo: Ernakulam,\n"
+                "Boarding Point: Kozhikode, \nDropping Point: Aluva,",
+                {
+                    "journey_origin": "Kannur",
+                    "destination": "Ernakulam",
+                    "boarding_point": "Kozhikode",
+                    "dropping_point": "Aluva",
+                },
+            ),
+            (
+                "tax_invoice",
+                "TAX INVOICE\nInvoice Number: GST-001\nPlace of Supply: Maharashtra, \nTotal Amount: INR 100",
+                {"place_of_supply": "Maharashtra"},
+            ),
+            (
+                "bank_passbook",
+                "BANK PASSBOOK\nAccount Number: 000000123456\nIFSC: EXAM0123456\nBranch: Pune, ",
+                {"branch": "Pune"},
+            ),
+        )
+        for doc_name, text, expected in cases:
+            with self.subTest(doc=doc_name):
+                page = ExtractedPage(1, text, "ocr")
+                analysis = analyze_pages([page])
+                field_map = {f.field_name: f for f in analysis.fields}
+                for key, value in expected.items():
+                    self.assertEqual(field_map[key].field_value, value)
+                    self.assertEqual(field_map[key].normalized_value, value)
+                    self.assertFalse(field_map[key].field_value.endswith((",", ";", ":", "|", " ", "，", "、")))
+                rows = field_rows({"id": str(uuid4()), "owner_user_id": str(uuid4())}, [page], analysis)
+                row_map = {r["field_name"]: r["field_value"] for r in rows}
+                for key, value in expected.items():
+                    self.assertEqual(row_map.get(key), value)
+
+    def test_punctuation_only_location_value_is_rejected(self):
+        page = ExtractedPage(1, "GOVERNMENT OF INDIA\nAADHAAR\nState: , \nDistrict: ;\nCity: Thalassery,", "ocr")
+        analysis = analyze_pages([page])
+        actual = values(analysis)
+        self.assertNotIn("state", actual)
+        self.assertNotIn("district", actual)
+        self.assertEqual(actual.get("city"), "Thalassery")
+
+    def test_groq_fallback_strips_trailing_commas_from_location_fields(self):
+        page = ExtractedPage(1, "COMMUNITY PASS\nCity: Thalassery, \nState: Kerala,", "ocr")
+        enabled = SimpleNamespace(groq_extraction_enabled=True)
+        fake_result = SimpleNamespace(fields=[
+            SimpleNamespace(field_name="city", field_value="Thalassery, ", confidence_score=0.9),
+            SimpleNamespace(field_name="state", field_value="Kerala,", confidence_score=0.9),
+        ])
+        with patch("app.services.document_intelligence.get_settings", return_value=enabled), \
+                patch("app.services.groq_extraction.extract_document_fields_with_groq", return_value=fake_result):
+            analysis = analyze_pages_with_fallback([page])
+        field_map = {f.field_name: f for f in analysis.fields}
+        self.assertEqual(field_map["city"].field_value, "Thalassery")
+        self.assertEqual(field_map["city"].normalized_value, "Thalassery")
+        self.assertEqual(field_map["state"].field_value, "Kerala")
+        self.assertEqual(field_map["state"].normalized_value, "Kerala")
+
 
 if __name__ == "__main__":
     unittest.main()

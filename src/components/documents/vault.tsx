@@ -2,6 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { useSession } from '@/auth/session';
+import { useNotifications } from '@/components/notifications/store';
+import {
+  documentAnalyzedNotification,
+  documentProcessingFailedNotification,
+  documentReadyForReviewNotification,
+} from '@/components/notifications/types';
 import { readPickedFile, type PickedFile } from './device-files';
 import { createRecoveryJournal } from './recovery';
 import { applyAssignedCategory, PENDING_CATEGORY, type DocumentDraft, type VaultFile } from './data';
@@ -44,6 +50,7 @@ const VaultContext = createContext<VaultState | null>(null);
 export function VaultProvider({ children }: PropsWithChildren) {
   const { session } = useSession();
   const userId = session?.user.id ?? '';
+  const { notify } = useNotifications();
   const journal = useMemo(() => createRecoveryJournal(AsyncStorage, userId, (path, documentId) => removeUnreferencedObject(userId, path, documentId)), [userId]);
   const [files, setFiles] = useState<VaultFile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -98,6 +105,9 @@ export function VaultProvider({ children }: PropsWithChildren) {
       checks.current.get(next.id)?.abort();
       checks.current.delete(next.id);
       const controller = new AbortController();
+      const runKey = randomUUID();
+      let terminalNotified = false;
+      let readyForCompletion = !next.reprocess;
       jobs.current.set(next.id, controller);
       setProcessing(previous => ({
         ...previous,
@@ -107,6 +117,19 @@ export function VaultProvider({ children }: PropsWithChildren) {
         if (alive.current && !controller.signal.aborted) {
           setProcessing(previous => ({ ...previous, [next.id]: { ...state, running: true, queued: false } }));
           syncAssignedCategory(next.id, state);
+          if (!readyForCompletion && (state.stage === 'extracting' || state.stage === 'analyzing')) {
+            readyForCompletion = true;
+          }
+          if (terminalNotified) return;
+          if (readyForCompletion && state.stage === 'completed') {
+            terminalNotified = true;
+            notify(state.needsReview
+              ? documentReadyForReviewNotification(next.id, runKey)
+              : documentAnalyzedNotification(next.id, runKey));
+          } else if (state.error || state.stage === 'extraction_failed' || state.stage === 'analysis_failed' || state.stage === 'analysis_blocked') {
+            terminalNotified = true;
+            notify(documentProcessingFailedNotification(next.id, runKey));
+          }
         }
       }, undefined, next.reprocess).finally(() => {
         if (jobs.current.get(next.id) !== controller) return;
@@ -119,7 +142,7 @@ export function VaultProvider({ children }: PropsWithChildren) {
         }
       });
     }
-  }, [refresh, syncAssignedCategory, userId]);
+  }, [notify, refresh, syncAssignedCategory, userId]);
 
   useEffect(() => {
     drainQueueRef.current = drainQueue;

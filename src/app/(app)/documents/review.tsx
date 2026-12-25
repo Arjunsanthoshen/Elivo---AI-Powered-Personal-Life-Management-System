@@ -16,6 +16,8 @@ import { ProcessingCard } from '@/components/documents/processing-card';
 import { isProcessing } from '@/components/documents/processing';
 import { FormInput } from '@/components/form-input';
 import { ReminderTimePicker } from '@/components/reminders/time-picker';
+import { dayNumberFromIso, reminderDuplicateKey } from '@/components/reminders/data';
+import { useNotifications } from '@/components/notifications/store';
 import { useReminders } from '@/components/reminders/store';
 import { useProfile } from '@/components/profile/provider';
 import { loadDocumentReconciliation, saveDocumentReview, ReconciliationError, type ReconciliationProposal, type ReconciliationResult, type ReviewBatch, type ReviewChange, type ReminderDecision } from '@/components/profile/reconciliation';
@@ -50,7 +52,8 @@ export default function Review() {
   const userId = useSession().session?.user.id ?? '';
   const { files, refresh, processing, startProcessing, checkProcessing } = useVault();
   const { reload: reloadProfile } = useProfile();
-  const { refresh: refreshReminders } = useReminders();
+  const { markDocumentNotificationsRead } = useNotifications();
+  const { items: existingReminders = [], refresh: refreshReminders } = useReminders();
   const file = files.find(item => item.id === id);
   const processingState = processing[id];
   const [result, setResult] = useState<ReconciliationResult>();
@@ -144,6 +147,19 @@ export default function Review() {
     pendingRequest.current = undefined;
     void load();
   }
+  const existingReminderKeys = new Set(
+    existingReminders.map(item => reminderDuplicateKey(item.title, item.due, item.familyProfileId ?? null)),
+  );
+  const isDuplicateProposal = (proposal: NonNullable<ReconciliationResult['reminder_proposals']>[number]) => {
+    const draft = drafts[proposal.id];
+    if (draft?.removed) return false;
+    const title = (draft?.title ?? proposal.title).trim();
+    const date = parseDisplayDate(draft?.value ?? formatDisplayDate(proposal.date, proposal.raw_date));
+    const due = dayNumberFromIso(date);
+    if (!title || due === null) return false;
+    return existingReminderKeys.has(reminderDuplicateKey(title, due, result?.family_profile_id ?? null));
+  };
+
   async function save() {
     if (lock.current || editDisabled || !result?.snapshot || !userId || !id) return;
     const errors: Record<string, string> = {};
@@ -151,7 +167,8 @@ export default function Review() {
     const reminders: ReminderDecision[] = [];
     for (const proposal of result.reminder_proposals ?? []) {
       const draft = drafts[proposal.id];
-      if (draft?.removed) {
+      if (draft?.removed || isDuplicateProposal(proposal)) {
+        // Skip duplicate reminders so saving the rest of the review is never blocked.
         reminders.push({ id: proposal.id, action: 'remove' });
         continue;
       }
@@ -195,7 +212,7 @@ export default function Review() {
     try {
       const saved = await saveDocumentReview(userId, id, pendingRequest.current!.batch);
       if (!saved.saved) throw new Error('Couldn’t confirm the save. Retry the same review.');
-      reloadProfile(); void refreshReminders(); void refresh(); checkProcessing(id, true);
+      reloadProfile(); void refreshReminders(); void refresh(); void markDocumentNotificationsRead(id); checkProcessing(id, true);
       const unsupportedProfileField = (saved.document_only_fields ?? []).find(name => result.suggestions.some(s => s.field_name === name));
       if (unsupportedProfileField) {
         setActionError(`${formatDocumentFieldLabel(unsupportedProfileField)} was saved to the document only and could not be applied to Personal Profile.`);
@@ -204,13 +221,25 @@ export default function Review() {
       router.dismissTo('/documents');
     } catch (e) {
       if (e instanceof ReconciliationError) {
+        if (e.status === 409 && e.message === 'Reminder already exists.') {
+          void refreshReminders();
+          const duplicateErrors: Record<string, string> = {};
+          for (const proposal of result.reminder_proposals ?? []) {
+            if (!drafts[proposal.id]?.removed) duplicateErrors[proposal.id] = 'Reminder already exists.';
+          }
+          setFieldErrors(duplicateErrors);
+          if (Object.keys(duplicateErrors).length) {
+            setActionError(undefined);
+            return;
+          }
+        }
         setFieldErrors(e.fields);
         if (needsReview.some(field => e.fields[field.id])) setActiveTab('needs_review');
         else if (matched.some(field => e.fields[field.id])) setActiveTab('matched');
         if (lowValue.some(field => e.fields[field.id])) setShowAllDetails(true);
-        if (e.status === 409) setStale(true);
+        if (e.status === 409 && e.message !== 'Reminder already exists.') setStale(true);
       }
-      setActionError(e instanceof ReconciliationError && e.status === 0 ? 'Couldn’t confirm the save. Retry Save Changes to confirm the same transaction.' : e instanceof Error ? e.message : 'Couldn’t confirm the save. Retry the same review.');
+      setActionError(e instanceof ReconciliationError && e.status === 0 ? 'Couldn’t confirm the save. Retry Save to confirm the same transaction.' : e instanceof Error ? e.message : 'Couldn’t confirm the save. Retry the same review.');
     } finally { lock.current = false; setSaving(false); }
   }
 
@@ -289,7 +318,7 @@ export default function Review() {
 
   return <DocumentScreen hero="review" footer={showReview ? <View style={{ flexDirection: 'row', gap: 8 }}>
     <View style={{ flex: 1 }}><Button label="Cancel" variant="outline" disabled={saving} onPress={cancel} /></View>
-    <View style={{ flex: 1 }}><Button label={saving ? 'Saving…' : 'Save Changes'} leading={<Glyph ios="square.and.arrow.down" icon="save" size={20} color={theme.onButton} />} disabled={editDisabled} onPress={() => void save()} /></View>
+    <View style={{ flex: 1 }}><Button label={saving ? 'Saving…' : 'Save'} leading={<Glyph ios="square.and.arrow.down" icon="save" size={20} color={theme.onButton} />} disabled={editDisabled} onPress={() => void save()} /></View>
   </View> : undefined}>
     {(!showReview || processingState?.error) && <ProcessingCard state={processingState} onRetry={() => startProcessing(id, analysisComplete)} />}
     {showReview && <>
@@ -330,7 +359,12 @@ export default function Review() {
                   onChange={time => updateDraft(proposal.id, { time })}
                 />
               </View>
-              {fieldErrors[proposal.id] && <ThemedText type="small" themeColor="error" accessibilityRole="alert">{fieldErrors[proposal.id]}</ThemedText>}
+              {isDuplicateProposal(proposal) && (
+                <ThemedText type="small" themeColor="warning" accessibilityRole="alert">
+                  Reminder already exists.
+                </ThemedText>
+              )}
+              {fieldErrors[proposal.id] && !isDuplicateProposal(proposal) && <ThemedText type="small" themeColor="error" accessibilityRole="alert">{fieldErrors[proposal.id]}</ThemedText>}
             </View>;
         })}
         <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 6, padding: 4, backgroundColor: theme.backgroundElement, borderRadius: Controls.radius }}>

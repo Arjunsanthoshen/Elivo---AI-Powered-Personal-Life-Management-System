@@ -40,7 +40,7 @@ RECORDS = {
 }
 DOCUMENT_ACTION_FIELDS = {
     "journey_date", "departure_time", "boarding_time", "boarding_point", "journey_origin", "destination", "dropping_point", "booking_reference", "pnr_number", "ticket_number",
-    "document_number", "issue_date", "expiry_date", "due_date", "non_transport_valid_until", "transport_valid_until", "deadline", "renewal_date",
+    "document_number", "issue_date", "expiry_date", "due_date", "non_transport_valid_until", "transport_valid_until", "insurance_valid_until", "fitness_valid_until", "deadline", "renewal_date",
     "invoice_number", "receipt_number", "fee_receipt_number", "rent_receipt_number", "report_number", "lab_report_number",
     "statement_number", "total_amount", "amount_paid", "closing_balance", "premium", "coverage_amount", "billing_date",
     "invoice_date", "receipt_date", "statement_date", "report_date", "admission_date", "discharge_date", "agreement_number",

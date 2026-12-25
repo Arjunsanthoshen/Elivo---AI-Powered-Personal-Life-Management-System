@@ -1,5 +1,5 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState } from 'react';
 
 import { EmptyState } from '@/components/empty-state';
 import { useFamily } from '@/components/family/store';
@@ -12,6 +12,7 @@ import { Typography } from '@/constants/theme';
 export default function FamilyRemindersScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { getMember, remindersByMember, remoteLoading, remoteError, refresh } = useFamily();
+  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
   const [selected, setSelected] = useState<FamilyReminder | null>(null);
   const member = getMember(id);
   if (!member) return <FamilyScreen back><DocumentStatus loading={remoteLoading} error={remoteError} retry={() => void refresh()} />{!remoteLoading && !remoteError && <ThemedText style={Typography.heading}>Family member not found.</ThemedText>}</FamilyScreen>;

@@ -7,7 +7,13 @@ from app.services.rule_intelligence import Analysis, analyze_pages
 from app.services.rule_intelligence.engine import MAX_TEXT_CHARS, alias_key
 from app.services.rule_intelligence.catalog import FIELD_RULES
 from app.services.rule_intelligence.models import ENGINE_VERSION, Field, Source
-from app.services.rule_intelligence.normalization import clean, normalize
+from app.services.rule_intelligence.normalization import (
+    ADDRESS_FIELDS,
+    LOCATION_FIELDS,
+    clean,
+    normalize,
+    strip_location_punctuation,
+)
 from app.services.text_extraction import ExtractedPage
 from app.core.config import get_settings
 
@@ -74,12 +80,17 @@ def analyze_pages_with_fallback(pages: list[ExtractedPage], *, filename: str | N
                     break
         if citation is None:
             continue
+        field_value = (strip_location_punctuation(item.field_value)
+                       if item.field_name in LOCATION_FIELDS or item.field_name in ADDRESS_FIELDS
+                       else item.field_value)
+        if not field_value:
+            continue
         kinds = kind_by_name.get(item.field_name, {"text"})
         normalized = next((result.value for kind in sorted(kinds)
-                           if (result := normalize(kind, item.field_value)) is not None and result.value is not None), None)
+                           if (result := normalize(kind, field_value)) is not None and result.value is not None), None)
         if normalized is None:
             continue
-        fields.append(Field(item.field_name, item.field_value, normalized, item.confidence_score, (citation,)))
+        fields.append(Field(item.field_name, field_value, normalized, item.confidence_score, (citation,)))
         existing_names.add(item.field_name)
 
     # Groq's type label is untrusted. Unknown stays deterministic "other" so

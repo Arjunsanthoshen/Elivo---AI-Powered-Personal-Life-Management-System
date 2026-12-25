@@ -13,6 +13,7 @@ import re
 from typing import Iterable
 
 from app.services.text_extraction import ExtractedPage
+from .normalization import ADDRESS_FIELDS, LOCATION_FIELDS, strip_location_punctuation
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,7 @@ def _rules(*items: tuple[str, str, str]) -> tuple[LabelRule, ...]:
 
 AADHAAR_LABELS = _rules(
     ("full_name", "name", "name|नाम"),
-    ("date_of_birth", "date", "date of birth|dob|जन्म तिथि|जन्म तारीख"),
+    ("date_of_birth", "date", "date of birth/dob|date of birth / dob|dob/date of birth|dob / date of birth|जन्म तिथि/dob|जन्म तिथि / dob|date of birth|dob|जन्म तिथि|जन्म तारीख"),
     ("year_of_birth", "year", "year of birth|yob|जन्म वर्ष"),
     ("gender", "gender", "gender|sex|लिंग"),
     ("address_line", "address", "address|पता"),
@@ -137,14 +138,248 @@ def _labelled(page: ExtractedPage, rules: tuple[LabelRule, ...]) -> list[IndianO
                 value = lines[next_index].strip()
                 end = next_index
         rule = next((rule for rule in rules if match["label"].casefold() in {alias.casefold() for alias in rule.aliases}), None)
+        if rule and (rule.field_name in LOCATION_FIELDS or rule.field_name in ADDRESS_FIELDS or rule.kind in {"location", "address"}):
+            value = strip_location_punctuation(value)
         if rule and value:
             observations.append(IndianObservation(rule.field_name, rule.kind, match["label"], value,
                                                   "\n".join(lines[index:end + 1]), 0.84 if page.method != "digital" else 0.90))
     return observations
 
 
+_AADHAAR_DOB_GENDER_LINE = re.compile(
+    r"(?i)^\s*(?:date\s+of\s+birth\s*/\s*dob|dob\s*/\s*date\s+of\s+birth|जन्म\s+तिथि\s*/\s*dob|"
+    r"date\s+of\s+birth|birth\s+date|birthdate|dob|d\.o\.b\.?|d0b|year\s+of\s+birth|yob|"
+    r"gender|sex|जन्म\s+तिथि|जन्म\s+तारीख|जन्म\s+वर्ष|लिंग)"
+    r"(?=$|\s|[:：=])"
+)
+_AADHAAR_CARE_OF_PREFIX = re.compile(
+    r"(?i)^\s*(?:care\s+of|c\s*/\s*o|s\s*/\s*o|d\s*/\s*o|w\s*/\s*o|guardian|पिता\s+का\s+नाम|पति\s+का\s+नाम)"
+    r"(?:\s*[:：=]\s*|\s+[-–—]\s+|\s+)"
+)
+_AADHAAR_NON_ADDRESS_LINE = re.compile(
+    r"(?i)^\s*(?:"
+    r"(?:(?:x{4}|\*{4}|•{4})[ -]?){2}\d{4}\s*$|"
+    r"[2-9](?:[\s-]?\d){11}\s*$|"
+    r"vid\b|"
+    r"government\s+of\s+india\b|"
+    r"unique\s+identification\b|"
+    r"uidai\b|"
+    r"(?:e-)?aadhaar\b|"
+    r"help@uidai|www\.uidai|1947\s*$|"
+    r"(?:male|female|transgender|पुरुष|महिला|अन्य)\s*$|"
+    r"(?:signature|authorized\s+signatory|remarks|instructions|photo|declaration|terms\s+and\s+conditions|page\s+\d+|मेरा\s+आधार|आधार)\s*$|"
+    r"[A-Za-z][A-Za-z\s/().-]{1,35}[:：=]"
+    r")"
+)
+_AADHAAR_ADDRESS_SHAPE = re.compile(
+    r"\d|,|\b(?:road|street|lane|avenue|floor|flat|house|block|sector|district|nagar|city|state|country|po|p\.o\.|pin|taluk|post)\b",
+    re.I,
+)
+_CARE_OF_NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
+
+
+def split_aadhaar_care_of(raw: str) -> tuple[str, str | None]:
+    text = raw.strip(" \t:：=|;")
+    if "," not in text:
+        return text, None
+    first, rest = text.split(",", 1)
+    name = first.strip(" \t:：=|;")
+    tail = rest.strip(" \t:：=|;")
+    if not name or not tail or tail.rstrip(".").casefold() in _CARE_OF_NAME_SUFFIXES:
+        return text, None
+    return name, tail
+
+
+def _is_aadhaar_address_line(line: str, rules: tuple[LabelRule, ...]) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _matches_label(stripped, rules):
+        return False
+    if _AADHAAR_DOB_GENDER_LINE.match(stripped) or _AADHAAR_CARE_OF_PREFIX.match(stripped):
+        return False
+    return not bool(_AADHAAR_NON_ADDRESS_LINE.match(stripped))
+
+
+def _collect_aadhaar_address_lines(
+    lines: list[str],
+    start: int,
+    rules: tuple[LabelRule, ...],
+    *,
+    limit: int = 3,
+    require_shape_from_first: bool = False,
+) -> tuple[list[str], int]:
+    collected: list[str] = []
+    end = start - 1
+    while start + len(collected) < len(lines) and len(collected) < limit:
+        idx = start + len(collected)
+        candidate = lines[idx].strip()
+        if not candidate or not _is_aadhaar_address_line(candidate, rules):
+            break
+        if (require_shape_from_first or collected) and not _AADHAAR_ADDRESS_SHAPE.search(candidate):
+            break
+        collected.append(candidate)
+        end = idx
+    return collected, end
+
+
+def clean_aadhaar_address(value: str) -> str | None:
+    """Strip DOB/YOB/gender and care-of lines/prefixes from an Aadhaar address value.
+
+    Returns a contiguous substring of the input so grounding checks remain valid.
+    """
+    kept: list[str] = []
+    started = False
+    for raw_line in value.splitlines():
+        stripped = raw_line.strip()
+        if not started:
+            if not stripped or _AADHAAR_DOB_GENDER_LINE.match(stripped):
+                continue
+            co_match = _AADHAAR_CARE_OF_PREFIX.match(stripped)
+            if co_match:
+                _, tail = split_aadhaar_care_of(stripped[co_match.end():])
+                if tail and not _AADHAAR_DOB_GENDER_LINE.match(tail) and not _AADHAAR_CARE_OF_PREFIX.match(tail):
+                    kept.append(tail)
+                    started = True
+                continue
+            kept.append(raw_line)
+            started = True
+        else:
+            if not stripped or _AADHAAR_DOB_GENDER_LINE.match(stripped) or _AADHAAR_CARE_OF_PREFIX.match(stripped):
+                break
+            kept.append(raw_line)
+    cleaned = strip_location_punctuation("\n".join(kept))
+    return cleaned or None
+
+
 def parse_aadhaar(page: ExtractedPage) -> list[IndianObservation]:
-    output = _labelled(page, AADHAAR_LABELS)
+    pattern = _label_pattern(AADHAAR_LABELS)
+    confidence = 0.84 if page.method != "digital" else 0.90
+    lines = page.text.splitlines()
+    output: list[IndianObservation] = []
+    has_address = False
+    for index, line in enumerate(lines):
+        match = pattern.fullmatch(line)
+        if match:
+            label = match["label"]
+            value = match["value"].strip(" \t:：=|;")
+            rule = next((r for r in AADHAAR_LABELS if label.casefold() in {a.casefold() for a in r.aliases}), None)
+            if rule and rule.field_name == "care_of":
+                if value:
+                    co_name, addr_tail = split_aadhaar_care_of(value)
+                    if co_name:
+                        output.append(IndianObservation("care_of", "text", label, co_name, line, confidence))
+                    if not has_address:
+                        if addr_tail:
+                            cleaned_tail = clean_aadhaar_address(addr_tail)
+                            if cleaned_tail:
+                                extra, end = _collect_aadhaar_address_lines(
+                                    lines, index + 1, AADHAAR_LABELS, limit=2, require_shape_from_first=True
+                                )
+                                addr_val = "\n".join([cleaned_tail, *extra])
+                                evidence = "\n".join(lines[index:(end + 1 if extra else index + 1)])
+                                output.append(IndianObservation("address_line", "address", "Address", addr_val, evidence, confidence))
+                                has_address = True
+                        else:
+                            addr_lines, end = _collect_aadhaar_address_lines(
+                                lines, index + 1, AADHAAR_LABELS, limit=3, require_shape_from_first=True
+                            )
+                            if addr_lines:
+                                evidence = "\n".join(lines[index:end + 1])
+                                output.append(IndianObservation("address_line", "address", "Address",
+                                                                "\n".join(addr_lines), evidence, confidence))
+                                has_address = True
+                else:
+                    next_index = index + 1
+                    while next_index < len(lines) and not lines[next_index].strip():
+                        next_index += 1
+                    if next_index < len(lines) and not _matches_label(lines[next_index], AADHAAR_LABELS):
+                        raw_next = lines[next_index].strip()
+                        co_name, addr_tail = split_aadhaar_care_of(raw_next)
+                        if co_name:
+                            output.append(IndianObservation("care_of", "text", label, co_name,
+                                                            "\n".join(lines[index:next_index + 1]), confidence))
+                        if not has_address:
+                            if addr_tail:
+                                cleaned_tail = clean_aadhaar_address(addr_tail)
+                                if cleaned_tail:
+                                    extra, end = _collect_aadhaar_address_lines(
+                                        lines, next_index + 1, AADHAAR_LABELS, limit=2, require_shape_from_first=True
+                                    )
+                                    addr_val = "\n".join([cleaned_tail, *extra])
+                                    evidence = "\n".join(lines[index:(end + 1 if extra else next_index + 1)])
+                                    output.append(IndianObservation("address_line", "address", "Address", addr_val, evidence, confidence))
+                                    has_address = True
+                            else:
+                                addr_lines, end = _collect_aadhaar_address_lines(
+                                    lines, next_index + 1, AADHAAR_LABELS, limit=3, require_shape_from_first=True
+                                )
+                                if addr_lines:
+                                    evidence = "\n".join(lines[next_index:end + 1])
+                                    output.append(IndianObservation("address_line", "address", "Address",
+                                                                    "\n".join(addr_lines), evidence, confidence))
+                                    has_address = True
+                continue
+            if rule and rule.field_name == "address_line":
+                if value:
+                    co_match = _AADHAAR_CARE_OF_PREFIX.match(value)
+                    if co_match:
+                        co_name, addr_tail = split_aadhaar_care_of(value[co_match.end():])
+                        if co_name:
+                            output.append(IndianObservation("care_of", "text", "C/O", co_name, line, confidence))
+                        cleaned_tail = clean_aadhaar_address(addr_tail) if addr_tail else None
+                        extra, end = _collect_aadhaar_address_lines(
+                            lines,
+                            index + 1,
+                            AADHAAR_LABELS,
+                            limit=2 if cleaned_tail else 3,
+                            require_shape_from_first=bool(cleaned_tail),
+                        )
+                        parts = [p for p in (cleaned_tail, *extra) if p]
+                        if parts:
+                            evidence = "\n".join(lines[index:(end + 1 if extra else index + 1)])
+                            output.append(IndianObservation("address_line", "address", label,
+                                                            "\n".join(parts), evidence, confidence))
+                            has_address = True
+                    elif _AADHAAR_DOB_GENDER_LINE.match(value):
+                        pass
+                    else:
+                        cleaned_val = clean_aadhaar_address(value)
+                        if cleaned_val:
+                            extra, end = _collect_aadhaar_address_lines(
+                                lines, index + 1, AADHAAR_LABELS, limit=2, require_shape_from_first=True
+                            )
+                            addr_val = "\n".join([cleaned_val, *extra])
+                            evidence = "\n".join(lines[index:(end + 1 if extra else index + 1)])
+                            output.append(IndianObservation("address_line", "address", label, addr_val, evidence, confidence))
+                            has_address = True
+                else:
+                    next_index = index + 1
+                    while next_index < len(lines) and not lines[next_index].strip():
+                        next_index += 1
+                    if next_index < len(lines) and _is_aadhaar_address_line(lines[next_index], AADHAAR_LABELS):
+                        addr_lines, end = _collect_aadhaar_address_lines(
+                            lines, next_index, AADHAAR_LABELS, limit=3, require_shape_from_first=False
+                        )
+                        if addr_lines:
+                            evidence = "\n".join(lines[index:end + 1])
+                            output.append(IndianObservation("address_line", "address", label,
+                                                            "\n".join(addr_lines), evidence, confidence))
+                            has_address = True
+                continue
+            end = index
+            if not value:
+                next_index = index + 1
+                while next_index < len(lines) and not lines[next_index].strip():
+                    next_index += 1
+                if next_index < len(lines) and not _matches_label(lines[next_index], AADHAAR_LABELS):
+                    value = lines[next_index].strip()
+                    end = next_index
+            if rule and (rule.field_name in LOCATION_FIELDS or rule.field_name in ADDRESS_FIELDS or rule.kind in {"location", "address"}):
+                value = strip_location_punctuation(value)
+            if rule and value:
+                output.append(IndianObservation(rule.field_name, rule.kind, label, value,
+                                                "\n".join(lines[index:end + 1]), confidence))
     for line in page.text.splitlines():
         value = line.strip()
         masked = re.fullmatch(r"(?i)(?:(?:x{4}|\*{4}|•{4})[ -]?){2}\d{4}", value)

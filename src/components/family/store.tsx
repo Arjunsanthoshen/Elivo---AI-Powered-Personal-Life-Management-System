@@ -1,9 +1,10 @@
 import { useSession } from '@/auth/session';
-import { formatDisplayDate } from '@/lib/date';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { useVault } from '@/components/documents/vault';
 import { groupFor, type VaultFile } from '@/components/documents/data';
+import { listReminders } from '@/components/reminders/api';
+import { dayNumberFromIso, dueCountdownLabel, formatDate, today } from '@/components/reminders/data';
 import { supabase } from '@/lib/supabase';
 import { datesForSyncedMember, filesForFamilyMember, formatFamilyDate, removeLegacyFamilyMocks, type FamilyDate, type FamilyMember, type FamilyReminder, type PersistedFamily } from './data';
 
@@ -86,17 +87,20 @@ export function FamilyProvider({ children }: PropsWithChildren) {
     try {
       const [profiles, reminders] = await Promise.all([
         supabase.from('family_profiles').select('id,full_name,relationship,date_of_birth').eq('owner_user_id', userId).order('full_name'),
-        supabase.from('reminders').select('id,family_profile_id,title,due_date,reminder_at,description').eq('owner_user_id', userId).eq('status', 'active').not('family_profile_id', 'is', null).order('due_date'),
+        listReminders(userId),
       ]);
       if (!mounted.current || request.current !== current) return;
       if (profiles.error) throw profiles.error;
       setRemoteMembers(profiles.data.map(row => ({ id: row.id, name: row.full_name, relationship: row.relationship, birthday: row.date_of_birth ?? undefined })));
-      if (reminders.error) throw reminders.error;
       const owned = new Set(profiles.data.map(row => row.id));
       const grouped: Record<string, FamilyReminder[]> = {};
-      for (const row of reminders.data) {
-        if (!row.family_profile_id || !owned.has(row.family_profile_id)) continue;
-        const date = row.reminder_at ? formatDisplayDate(row.reminder_at, row.reminder_at) : row.due_date ? formatFamilyDate(row.due_date) : 'No scheduled date';
+      const todayDay = today();
+      for (const row of reminders) {
+        if (row.state === 'completed' || !row.family_profile_id || !owned.has(row.family_profile_id)) continue;
+        const due = dayNumberFromIso(row.due_date);
+        const date = due !== null
+          ? `${dueCountdownLabel(due, todayDay)} · ${formatDate(due)}`
+          : row.due_date ? formatFamilyDate(row.due_date) : 'No scheduled date';
         (grouped[row.family_profile_id] ??= []).push({ id: row.id, title: row.title, date, icon: '▦', detail: row.description ?? '' });
       }
       setReminders(grouped);

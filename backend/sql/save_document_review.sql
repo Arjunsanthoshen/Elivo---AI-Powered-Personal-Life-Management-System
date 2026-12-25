@@ -287,7 +287,7 @@ begin
     if deadline_id is distinct from (change->>'id')::uuid or deadline_decisions ? deadline_key
       or not exists (select 1 from public.document_fields f where f.id=(change->>'field_id')::uuid
         and f.document_id=doc.id and f.owner_user_id=actor and f.review_status <> 'dismissed'
-        and f.field_name in ('expiry_date','non_transport_valid_until','transport_valid_until','due_date','deadline','renewal_date','journey_date','appointment_date','joining_date','effective_date','end_date','exam_date','event_date')
+        and f.field_name in ('expiry_date','non_transport_valid_until','transport_valid_until','insurance_valid_until','fitness_valid_until','due_date','deadline','renewal_date','journey_date','appointment_date','joining_date','effective_date','end_date','exam_date','event_date')
         and f.field_value = change->>'raw_date'
         and deadline_key = f.field_name || ':' || f.field_value) then
       raise exception 'Invalid reminder source or changed decision' using errcode = '40001';
@@ -318,13 +318,14 @@ begin
         else 'expiry' end
         into deadline_type from public.document_fields where id=(change->>'field_id')::uuid and document_id=doc.id and owner_user_id=actor;
       if deadline_type is null then raise exception 'Invalid reminder source' using errcode = '40001'; end if;
-      if not exists (select 1 from public.reminders r where r.owner_user_id=actor
+      if exists (select 1 from public.reminders r where r.owner_user_id=actor
         and r.family_profile_id is not distinct from doc.family_profile_id
         and r.due_date=deadline_date
-        and lower(regexp_replace(btrim(r.title), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(change->>'title'), '\s+', ' ', 'g'))) then
+        and public.normalize_reminder_title(r.title) = public.normalize_reminder_title(change->>'title')) then
+        raise exception 'Reminder already exists.' using errcode = '23505';
+      else
         insert into public.reminders(id,owner_user_id,family_profile_id,source_document_id,title,due_date,reminder_at,description,status,reminder_type,user_confirmed)
-          values(deadline_id,actor,doc.family_profile_id,doc.id,change->>'title',deadline_date,deadline_at,null,'active',deadline_type,true)
-          on conflict do nothing;
+          values(deadline_id,actor,doc.family_profile_id,doc.id,change->>'title',deadline_date,deadline_at,null,'active',deadline_type,true);
       end if;
     end if;
     deadline_decisions := jsonb_set(deadline_decisions, array[deadline_key], to_jsonb(change->>'action'), true);

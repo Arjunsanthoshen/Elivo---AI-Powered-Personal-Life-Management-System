@@ -22,6 +22,8 @@ test('connectivity and missing-route errors are actionable; invalid batches reta
   const stale=setup([{status:404,body:{detail:'Not Found'}}]);await assert.rejects(stale.service.loadDocumentReconciliation('owner','doc'),e=>e.status===404&&/Restart/.test(e.message));
   const invalid=setup([{status:422,body:{detail:{message:'Review fields',fields:{one:'Conflict'}}}}]);await assert.rejects(invalid.service.saveDocumentReview('owner','doc',{}),e=>e.status===422&&e.fields.one==='Conflict');
   const missing=setup([{status:503,body:{detail:'Atomic review saving is unavailable. Install the Supabase review transaction function.'}}]);await assert.rejects(missing.service.saveDocumentReview('owner','doc',{}),/transaction function/);
+  const duplicate=setup([{status:409,body:{detail:'Reminder already exists.'}}]);await assert.rejects(duplicate.service.saveDocumentReview('owner','doc',{}),e=>e.status===409&&e.message==='Reminder already exists.');
+  const conflict=setup([{status:409,body:{detail:'The document or trusted values changed. Reload and review again.'}}]);await assert.rejects(conflict.service.saveDocumentReview('owner','doc',{}),e=>e.status===409&&/Reload the review/.test(e.message));
 });
 test('refuses a different authenticated owner and retries expired token once',async()=>{
   const other=setup([],'other');await assert.rejects(other.service.loadDocumentReconciliation('owner','doc'),e=>e.status===401);assert.equal(other.calls.length,0);
