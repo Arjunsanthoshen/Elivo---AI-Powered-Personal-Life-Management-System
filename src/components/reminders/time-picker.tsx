@@ -14,6 +14,9 @@ import { Glyph } from '@/components/dashboard/controls';
 import { ThemedText } from '@/components/themed-text';
 import { Controls, Spacing, Typography } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
+import { formatTime12Hour } from './data';
+
+export { formatTime12Hour };
 
 export type Period = 'AM' | 'PM';
 
@@ -52,19 +55,6 @@ export function to24Hour(hour12: string, minute: string, period: Period): string
   let hh = validHour % 12;
   if (period === 'PM') hh += 12;
   return `${String(hh).padStart(2, '0')}:${String(validMinute).padStart(2, '0')}`;
-}
-
-export function formatTime12Hour(value?: string): string {
-  const trimmed = value?.trim() || '';
-  if (!trimmed) return '';
-  const match = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
-  if (!match) return '';
-  const hh = Number(match[1]);
-  const mm = Number(match[2]);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
-  const period: Period = hh >= 12 ? 'PM' : 'AM';
-  const hour12 = hh % 12 === 0 ? 12 : hh % 12;
-  return `${hour12}:${String(mm).padStart(2, '0')} ${period}`;
 }
 
 export function wrapWheelIndex(rawIndex: number, length: number): number {

@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, usePathname } from 'expo-router';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { HelpContent } from '@/components/dashboard/help';
 import { NavigationDrawer } from '@/components/navigation-drawer';
@@ -15,7 +15,7 @@ import { useTheme } from '@/hooks/use-theme';
 
 type Panel = 'Menu' | 'Notifications' | 'Logout' | 'Help & Support';
 
-export function AppHeader({ back }: { back?: boolean }) {
+export function AppHeader({ back, rightAction }: { back?: boolean; rightAction?: ReactNode }) {
   const theme = useTheme();
   const pathname = usePathname();
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -81,7 +81,7 @@ export function AppHeader({ back }: { back?: boolean }) {
           <ThemedText style={Typography.wordmark}>Elivo</ThemedText>
         </View>
         {back ? (
-          <View style={styles.action} />
+          rightAction ?? <View style={styles.action} />
         ) : (
           <Pressable
             accessibilityRole="button"

@@ -95,23 +95,30 @@ export function ModuleScreen({
   menu = false,
   hero,
   compactHero = false,
+  heroSize = 'default',
+  headerRight,
   children,
   footer,
   floatingAction,
+  floatingActionDisabled = false,
   refreshing = false,
   onRefresh,
 }: {
   menu?: boolean;
   hero?: keyof typeof heroes;
   compactHero?: boolean;
+  heroSize?: 'default' | 'compact';
+  headerRight?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   floatingAction?: ReactNode;
+  floatingActionDisabled?: boolean;
   refreshing?: boolean;
   onRefresh?: () => void;
 }) {
   const theme = useTheme();
   const banner = hero && heroes[hero];
+  const subtle = heroSize === 'compact';
   const [actionHeight, setActionHeight] = useState<number>(Controls.height);
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
@@ -122,13 +129,13 @@ export function ModuleScreen({
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag">
           <View style={[styles.page, !!floatingAction && { paddingBottom: actionHeight + Spacing.five + Spacing.three }]}>
-            <AppHeader back={!menu && hero !== 'vault' && hero !== 'reminders'} />
+            <AppHeader back={!menu && hero !== 'vault' && hero !== 'reminders'} rightAction={headerRight} />
             {banner && (
-              <View style={{ alignItems: compactHero ? 'flex-start' : 'center', gap: Spacing.one }}>
-                {!compactHero && <Image source={banner[0]} contentFit="contain" style={{ width: '100%', height: 86 }} />}
+              <View style={{ alignItems: compactHero ? 'flex-start' : 'center', gap: subtle ? 2 : Spacing.one, marginBottom: subtle ? -4 : 0 }}>
+                {!compactHero && <Image source={banner[0]} contentFit="contain" style={{ width: '100%', height: subtle ? 52 : 86 }} />}
                 <ThemedText
                   accessibilityRole="header"
-                  style={[Typography.wordmark, { fontSize: 25, textAlign: compactHero ? 'left' : 'center' }]}>
+                  style={[Typography.wordmark, { fontSize: subtle ? 22 : 25, lineHeight: subtle ? 27 : 33, textAlign: compactHero ? 'left' : 'center' }]}>
                   {banner[1]}
                 </ThemedText>
                 {!compactHero && <ThemedText
@@ -144,7 +151,13 @@ export function ModuleScreen({
         </ScrollView>
         {!!floatingAction && (
           <View pointerEvents="box-none" style={styles.floatingActionArea}>
-            <View onLayout={event => setActionHeight(event.nativeEvent.layout.height)} style={[styles.floatingAction, { shadowColor: theme.shadow, backgroundColor: theme.button }]}>
+            <View
+              onLayout={event => setActionHeight(event.nativeEvent.layout.height)}
+              style={[
+                styles.floatingAction,
+                { shadowColor: theme.shadow, backgroundColor: theme.button },
+                floatingActionDisabled && { elevation: 0, shadowOpacity: 0, backgroundColor: 'transparent' },
+              ]}>
               {floatingAction}
             </View>
           </View>

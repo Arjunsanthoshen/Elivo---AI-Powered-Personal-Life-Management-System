@@ -550,6 +550,7 @@ test('ReminderTimePicker displays 12-hour AM/PM clock, opens fixed-highlight whe
   '@/components/themed-text':{ThemedText:'ThemedText'},
   '@/constants/theme':{Controls:{height:48,radius:14},Spacing:{two:8,three:16,four:24},Typography:{input:{},heading:{},wordmark:{},body:{},compact:{}}},
   '@/hooks/use-theme':{useTheme:()=>({accent:'#0d9488',input:'#fff',inputBorder:'#ccc',placeholder:'#666',text:'#111',textSecondary:'#666',scrim:'rgba(0,0,0,0.4)',card:'#fff',divider:'#ddd',shadow:'#000',tile:'#eef',backgroundElement:'#f5f5f5',button:'#0f766e',onButton:'#fff'})},
+  './data': remindersData,
  });
  // 12-hour <-> 24-hour conversion edge cases including midnight and noon.
  assert.deepEqual(mod.to12Hour('00:15'),{hour:'12',minute:'15',period:'AM'});

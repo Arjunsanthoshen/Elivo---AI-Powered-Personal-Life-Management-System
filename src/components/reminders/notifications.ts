@@ -17,7 +17,7 @@ import {
 } from 'expo-notifications';
 import { Linking, Platform } from 'react-native';
 import { localDateTimeWithOffset } from '@/lib/date';
-import { dayDate, dayNumberToIso, formatDate, reminderClock, timingOffsetDays, type Reminder } from './data';
+import { dayDate, dayNumberToIso, formatDate, formatTime12Hour, reminderClock, timingOffsetDays, type Reminder } from './data';
 
 export const REMINDER_CHANNEL_ID = 'elivo-reminders';
 export const REMINDER_NOTIFICATION_PREFIX = 'elivo-reminder:';
@@ -310,7 +310,7 @@ export function reminderNotificationId(reminderId: string): string {
 }
 
 export function notificationBodyFor(reminder: Reminder): string {
-  const clock = reminderClock(reminder);
+  const clock = formatTime12Hour(reminderClock(reminder));
   const dueText = `Due ${formatDate(reminder.due)}${clock ? ` · ${clock}` : ''}`;
   const note = reminder.notes.trim();
   return note ? `${dueText} — ${note}` : dueText;

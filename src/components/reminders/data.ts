@@ -179,6 +179,19 @@ export function groupReminders(items: Reminder[], completed: boolean, day: numbe
   return Array.from(groups);
 }
 
+export function formatTime12Hour(value?: string): string {
+  const trimmed = value?.trim() || '';
+  if (!trimmed) return '';
+  const match = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
+  if (!match) return '';
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  const period = hh >= 12 ? 'PM' : 'AM';
+  const hour12 = hh % 12 === 0 ? 12 : hh % 12;
+  return `${hour12}:${String(mm).padStart(2, '0')} ${period}`;
+}
+
 export function reminderClock(item: Reminder): string | undefined {
   if (item.time?.trim()) {
     const match = /^(\d{2}):(\d{2})$/.exec(item.time.trim());

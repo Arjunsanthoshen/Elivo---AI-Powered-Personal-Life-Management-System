@@ -28,6 +28,8 @@ function collectElements(node, out = []) {
   if (node.props) {
     if (node.props.children) collectElements(node.props.children, out);
     if (node.props.footer) collectElements(node.props.footer, out);
+    if (node.props.floatingAction) collectElements(node.props.floatingAction, out);
+    if (node.props.headerRight) collectElements(node.props.headerRight, out);
   }
   return out;
 }
@@ -113,19 +115,21 @@ test('Reminders screen displays exact countdown for tomorrow and EmptyState when
     completed: false,
   }];
   const RemindersScreen = load('src/app/(app)/reminders/index.tsx', {
-    react: { useCallback: cb => cb },
+    react: { useCallback: cb => cb, useState: initial => [initial, () => {}] },
     'react/jsx-runtime': require('react/jsx-runtime'),
     'expo-router': { router: { push: route => routes.push(route) }, useFocusEffect: () => {} },
-    'react-native': { Platform: { OS: 'android' }, Pressable: 'Pressable', View: 'View' },
+    'react-native': { ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'android' }, Pressable: 'Pressable', View: 'View' },
     '@/components/button': { Button: 'Button' },
+    '@/components/dashboard/controls': { Glyph: 'Glyph' },
     '@/components/empty-state': { EmptyState: 'EmptyState' },
     '@/components/module-screen': { Icon: 'Icon', icons: { add: 1 }, ModuleScreen: 'ModuleScreen', styles: { center: {}, row: {}, label: {} } },
     '@/components/reminders/data': remindersData,
-    '@/components/reminders/store': { useReminders: () => ({ items, completed, setCompleted: val => { completed = val; }, refresh: async () => {} }) },
+    '@/components/reminders/notifications': { shouldShowNotificationWarning: () => false },
+    '@/components/reminders/store': { useReminders: () => ({ items, completed, setCompleted: val => { completed = val; }, toggleComplete: async () => {}, togglingIds: new Set(), refresh: async () => {} }) },
     '@/components/themed-text': { ThemedText: 'ThemedText' },
-    '@/constants/theme': { Spacing: { one: 4, two: 8 }, Typography: { caption: {}, compact: {} } },
+    '@/constants/theme': { Spacing: { one: 4, two: 8, three: 16 }, Typography: { caption: {}, compact: {}, input: {} } },
     '@/hooks/use-card-style': { useCardStyle: () => ({ borderRadius: 14 }) },
-    '@/hooks/use-theme': { useTheme: () => ({ button: '#0f766e', buttonGradient: '', summary: '#eee', divider: '#ddd', accent: '#0d9488' }) },
+    '@/hooks/use-theme': { useTheme: () => ({ button: '#0f766e', onButton: '#fff', buttonGradient: '', summary: '#eee', divider: '#ddd', accent: '#0d9488', textSecondary: '#666' }) },
   }).default;
 
   let tree = RemindersScreen();

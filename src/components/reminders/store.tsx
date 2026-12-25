@@ -45,6 +45,8 @@ type Store = ReminderData & {
   completed: boolean;
   setCompleted: (value: boolean) => void;
   save: (item: Reminder) => Promise<void>;
+  toggleComplete: (item: Reminder) => Promise<void>;
+  togglingIds: ReadonlySet<string>;
   remove: (item: Reminder) => Promise<void>;
   refresh: () => Promise<void>;
   loading: boolean;
@@ -94,6 +96,8 @@ export function ReminderProvider({ children }: PropsWithChildren) {
   const [permissionDialog, setPermissionDialog] = useState<PermissionDialogState>(null);
   const [requestingPermission, setRequestingPermission] = useState(false);
   const [completed, setCompleted] = useState(false);
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const togglingRef = useRef<Set<string>>(new Set());
   const request = useRef(0);
   const permissionCheckSeq = useRef(0);
   const syncSeq = useRef(0);
@@ -391,6 +395,62 @@ export function ReminderProvider({ children }: PropsWithChildren) {
     return opened;
   }, []);
 
+  async function toggleComplete(item: Reminder) {
+    if (!owner) throw new Error('Sign in to update reminders.');
+    if (!item.persisted) throw new Error('Reminder unavailable.');
+    if (togglingRef.current.has(item.id)) return;
+
+    const prevCompleted = item.completed;
+    const nextCompleted = !prevCompleted;
+
+    togglingRef.current.add(item.id);
+    setTogglingIds(new Set(togglingRef.current));
+    // Bump request sequence so an older in-flight refresh cannot overwrite the optimistic flip.
+    request.current += 1;
+    setRemote(current => {
+      const base = current.owner === owner ? current.items : latestItems.current;
+      const next = base.map(row =>
+        row.id === item.id ? { ...row, completed: nextCompleted } : row,
+      );
+      latestItems.current = next;
+      return { owner, items: next };
+    });
+    setError(undefined);
+
+    try {
+      await updateReminder(owner, item.id, { status: nextCompleted ? 'completed' : 'active' });
+      if (nextCompleted) {
+        await cancelReminderNotification(item.id);
+      }
+      togglingRef.current.delete(item.id);
+      if (active.current) {
+        setTogglingIds(new Set(togglingRef.current));
+      }
+      if (togglingRef.current.size === 0) {
+        await refresh();
+      }
+    } catch (err) {
+      togglingRef.current.delete(item.id);
+      if (active.current) {
+        // Restore only this item so concurrent toggles on other reminders remain intact.
+        request.current += 1;
+        setRemote(current => {
+          if (current.owner !== owner) return current;
+          const reverted = current.items.map(row =>
+            row.id === item.id ? { ...row, completed: prevCompleted } : row,
+          );
+          latestItems.current = reverted;
+          return { owner, items: reverted };
+        });
+        setTogglingIds(new Set(togglingRef.current));
+      }
+      if (err instanceof ReminderApiError && err.status === 409) {
+        throw new Error(DUPLICATE_REMINDER_MESSAGE);
+      }
+      throw err instanceof Error ? err : new Error('Could not update reminder. Try again.');
+    }
+  }
+
   async function remove(item: Reminder) {
     if (!owner) throw new Error('Sign in to delete reminders.');
     if (!item.persisted) throw new Error('Reminder unavailable.');
@@ -411,6 +471,8 @@ export function ReminderProvider({ children }: PropsWithChildren) {
         completed,
         setCompleted,
         save,
+        toggleComplete,
+        togglingIds,
         remove,
         refresh,
         notificationsEnabled,

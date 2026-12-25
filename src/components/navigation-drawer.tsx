@@ -27,6 +27,7 @@ const sections = [
     [
       ['Dashboard', '/dashboard', 'square.grid.2x2', 'dashboard'],
       ['Reminders', '/reminders', 'bell', 'notifications'],
+      ['Consistency Check', '/reminders/consistency', 'checkmark.shield', 'fact_check'],
       ['Choose Your Modules', '/modules', 'slider.horizontal.3', 'tune'],
     ],
   ],

@@ -65,9 +65,10 @@ export default function DashboardScreen() {
     },
     ...(enabled.Finance ? [{ label: 'Expenses', value: '₹12,450', icon: finance }] : []),
   ].filter((item) => matches(item.label, item.value));
-  const shortcuts = [...modules.filter((item) => enabled[item.label]), goals].filter((item) =>
-    matches(item.label, item.label === 'Documents' ? 'Personal Documents' : ''),
-  );
+  const shortcuts = [
+    ...modules.filter((item) => item.label !== 'Documents' && enabled[item.label]),
+    goals,
+  ].filter((item) => matches(item.label));
   function openModule(name: string) {
     Keyboard.dismiss();
     if (name === 'Documents') router.push('/documents');

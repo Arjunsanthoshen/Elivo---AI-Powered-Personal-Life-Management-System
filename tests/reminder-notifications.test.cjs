@@ -293,6 +293,11 @@ test('reminderClock formats explicit manual reminder times and hides midnight UT
   const localIso = dateUtils.localDateTimeWithOffset('2026-12-30', '14:30');
   assert.equal(data.reminderClock({ id: '2', title: 'Test', due: dec30, icon: 'date', timing: 'On due date', notes: '', completed: false, reminderType: 'custom', scheduledAt: localIso }), '14:30');
   assert.equal(data.reminderClock({ id: '3', title: 'Test', due: dec30, icon: 'date', timing: 'On due date', notes: '', completed: false, reminderType: 'custom', time: '08:05' }), '08:05');
+  assert.match(notifications.notificationBodyFor({ id: '2', title: 'Test', due: dec30, icon: 'date', timing: 'On due date', notes: '', completed: false, scheduledAt: localIso }), /2:30 PM/);
+  assert.doesNotMatch(notifications.notificationBodyFor({ id: '2', title: 'Test', due: dec30, icon: 'date', timing: 'On due date', notes: '', completed: false, scheduledAt: localIso }), /14:30/);
+  assert.equal(data.formatTime12Hour('00:15'), '12:15 AM');
+  assert.equal(data.formatTime12Hour('12:00'), '12:00 PM');
+  assert.equal(data.formatTime12Hour('05:30'), '5:30 AM');
 });
 
 test('syncReminderNotifications deduplicates, reschedules on edit, cancels completed/deleted, and restores after restart', async () => {

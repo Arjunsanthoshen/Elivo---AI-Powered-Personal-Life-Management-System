@@ -1,8 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Keyboard, Pressable, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, Pressable, TextInput, View } from 'react-native';
 import { Button } from '@/components/button';
-import { Dialog } from '@/components/dashboard/controls';
+import { Dialog, Glyph } from '@/components/dashboard/controls';
 import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { useVault } from '@/components/documents/vault';
 import { Icon, ModuleScreen, styles } from '@/components/module-screen';
@@ -11,7 +11,7 @@ import { formatDate, newReminder, reminderClock, timings, today, type Reminder }
 import { useReminders } from '@/components/reminders/store';
 import { shouldShowNotificationWarning } from '@/components/reminders/notifications';
 import { ReminderTimePicker } from '@/components/reminders/time-picker';
-import { openFile, Options, Row } from '@/components/reminders/ui';
+import { openFile, Options, ReminderMenu, Row, type ReminderMenuAction } from '@/components/reminders/ui';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing, Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
@@ -24,6 +24,7 @@ export default function ReminderDetails() {
     items,
     deadlines,
     save,
+    toggleComplete,
     remove,
     notificationsEnabled,
     notificationPermission,
@@ -39,7 +40,9 @@ export default function ReminderDetails() {
     return clock ? { ...base, time: clock } : base;
   });
   const timingTouched = useRef(false);
+  const submitLock = useRef(false);
   const [selector, setSelector] = useState<Selector | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const theme = useTheme();
   const { scheme } = useAppearance();
   const card = useCardStyle();
@@ -55,20 +58,62 @@ export default function ReminderDetails() {
     setSelector(null);
   }
   const [saving, setSaving] = useState(false);
+  const [togglingStatus, setTogglingStatus] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saveError, setSaveError] = useState<string>();
+  const [statusNotice, setStatusNotice] = useState<string>();
   const [deleteError, setDeleteError] = useState<string>();
+  const busy = saving || togglingStatus || deleting;
+
   async function submit() {
-    if (!valid || saving || deleting) return;
+    if (!valid || busy || submitLock.current) return;
+    submitLock.current = true;
     Keyboard.dismiss();
-    setSaving(true); setSaveError(undefined);
-    try { await save({ ...draft, reviewed: review === '1' || draft.reviewed }); }
-    catch (err) { setSaveError(err instanceof Error ? err.message : 'Could not save reminder. Try again.'); return; }
-    finally { setSaving(false); }
+    setSaving(true);
+    setSaveError(undefined);
+    setStatusNotice(undefined);
+    try {
+      await save({ ...draft, reviewed: review === '1' || draft.reviewed });
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save reminder. Try again.');
+      return;
+    } finally {
+      submitLock.current = false;
+      setSaving(false);
+    }
     if (review === '1' && router.canGoBack()) router.back();
     else router.dismissTo('/reminders');
   }
+
+  async function handleToggleComplete() {
+    if (!existing || busy) return;
+    const prevCompleted = draft.completed;
+    const nextCompleted = !existing.completed;
+    setTogglingStatus(true);
+    setSaveError(undefined);
+    setStatusNotice(undefined);
+    setDraft(previous => ({ ...previous, completed: nextCompleted }));
+    try {
+      await toggleComplete(existing);
+      setStatusNotice(nextCompleted ? 'Marked as completed.' : 'Reminder reopened.');
+    } catch (err) {
+      setDraft(previous => ({ ...previous, completed: prevCompleted }));
+      setSaveError(err instanceof Error ? err.message : 'Could not update reminder. Try again.');
+    } finally {
+      setTogglingStatus(false);
+    }
+  }
+
+  function handleMenuSelect(action: ReminderMenuAction) {
+    if (action === 'toggleComplete') {
+      void handleToggleComplete();
+    } else {
+      setDeleteError(undefined);
+      setConfirmDelete(true);
+    }
+  }
+
   async function confirmRemove() {
     if (!existing || deleting || saving) return;
     setDeleting(true); setDeleteError(undefined);
@@ -88,10 +133,62 @@ export default function ReminderDetails() {
     selectionColor: theme.accent,
     onFocus: () => setSelector(null),
   };
+  const headerRight = existing ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Reminder actions"
+      accessibilityState={{ expanded: menuOpen, disabled: busy }}
+      disabled={busy}
+      onPress={() => { Keyboard.dismiss(); setMenuOpen(true); }}
+      style={({ pressed }) => [
+        styles.center,
+        { width: 48, height: 48, borderRadius: 24 },
+        (pressed || menuOpen) && { backgroundColor: theme.backgroundSelected },
+        busy && { opacity: 0.5 },
+      ]}>
+      <View style={Platform.OS === 'ios' ? { transform: [{ rotate: '90deg' }] } : undefined}>
+        <Glyph ios="ellipsis" icon="more_vert" size={24} color={theme.icon} />
+      </View>
+    </Pressable>
+  ) : undefined;
+
   return (
     <ModuleScreen
       hero="details"
-      footer={<Button label={saving ? 'Saving…' : 'Save Reminder'} onPress={() => void submit()} disabled={!valid || saving || deleting} />}>
+      heroSize="compact"
+      headerRight={headerRight}
+      floatingActionDisabled={!valid || busy}
+      floatingAction={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={saving ? 'Saving reminder' : 'Save reminder'}
+          accessibilityState={{ disabled: !valid || busy, busy: saving }}
+          disabled={!valid || busy}
+          onPress={() => void submit()}
+          style={({ pressed }) => [
+            styles.center,
+            {
+              width: 56,
+              height: 56,
+              borderRadius: 28,
+              backgroundColor: theme.button,
+              opacity: !valid || busy ? 0.45 : pressed ? 0.75 : 1,
+            },
+          ]}>
+          {saving ? (
+            <ActivityIndicator size="small" color={theme.onButton} />
+          ) : (
+            <Icon name="check" size={26} color="onButton" />
+          )}
+        </Pressable>
+      }>
+      {existing && draft.completed && (
+        <View style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: theme.tile }}>
+          <Icon name="check" size={14} color="accent" />
+          <ThemedText style={[Typography.compact, { fontWeight: '700' }]} themeColor="accent">Completed</ThemedText>
+        </View>
+      )}
+      {statusNotice && <ThemedText accessibilityLiveRegion="polite" type="small" themeColor="success">{statusNotice}</ThemedText>}
       {saveError && <ThemedText accessibilityRole="alert" themeColor="error">{saveError}</ThemedText>}
       {review === '1' && deadline && (
         <ThemedText themeColor="textSecondary" style={Typography.caption}>
@@ -119,7 +216,7 @@ export default function ReminderDetails() {
               accessibilityRole="button"
               accessibilityLabel={`Due date: ${formatDate(draft.due)}`}
               accessibilityState={{ expanded: selector === 'date' }}
-              disabled={saving || deleting}
+              disabled={busy}
               onPress={() => toggle('date')}
               style={{
                 flex: 1,
@@ -138,7 +235,7 @@ export default function ReminderDetails() {
               label="Reminder time"
               value={draft.time ?? ''}
               optional
-              disabled={saving || deleting}
+              disabled={busy}
               onChange={(time) =>
                 setDraft((previous) => ({
                   ...previous,
@@ -239,38 +336,13 @@ export default function ReminderDetails() {
         </Row>
       </View>
       {existing && (
-        <>
-          <Pressable
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: draft.completed }}
-            disabled={saving || deleting}
-            onPress={() => select({ completed: !draft.completed })}
-            style={[styles.row, { minHeight: 44 }]}>
-            <View
-              style={[
-                styles.center,
-                {
-                  width: 24,
-                  height: 24,
-                  borderWidth: 1.5,
-                  borderColor: theme.accent,
-                  borderRadius: 7,
-                  backgroundColor: draft.completed ? theme.button : theme.card,
-                },
-              ]}>
-              {draft.completed && <Icon name="check" size={18} color="onButton" />}
-            </View>
-            <ThemedText type="smallBold">Mark as completed</ThemedText>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Delete Reminder"
-            disabled={saving || deleting}
-            onPress={() => { setDeleteError(undefined); setConfirmDelete(true); }}
-            style={[styles.center, { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: theme.error }]}>
-            <ThemedText type="smallBold" themeColor="error">Delete Reminder</ThemedText>
-          </Pressable>
-        </>
+        <ReminderMenu
+          visible={menuOpen}
+          completed={draft.completed}
+          disabled={busy}
+          close={() => setMenuOpen(false)}
+          select={handleMenuSelect}
+        />
       )}
       {confirmDelete && existing && (
         <Dialog
