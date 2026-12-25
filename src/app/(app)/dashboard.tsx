@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useEffect, useState, type ComponentProps } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Keyboard, Modal, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AppHeader } from '@/components/app-header';
@@ -14,7 +14,7 @@ import {
 } from '@/components/dashboard/cards';
 import { useReminders } from '@/components/reminders/store';
 import { ThemedText } from '@/components/themed-text';
-import { Dialog } from '@/components/dashboard/controls';
+import { Dialog, Glyph } from '@/components/dashboard/controls';
 import { useProfile } from '@/components/profile/provider';
 import { usePreferences } from '@/components/dashboard/preferences';
 import { useVault } from '@/components/documents/vault';
@@ -22,7 +22,7 @@ import { FileTypeIcon } from '@/components/documents/file-type-icon';
 import { formatDate } from '@/components/reminders/data';
 import { openFile } from '@/components/reminders/ui';
 import { avatars, calendar, documents, finance, goals, modules } from '@/constants/dashboard';
-import { Spacing, Typography } from '@/constants/theme';
+import { Controls, Spacing, Typography } from '@/constants/theme';
 import { useAppearance, useTheme } from '@/hooks/use-theme';
 
 type ActivityItem = Omit<ComponentProps<typeof ActivityRow>, 'first'> & { key: string };
@@ -39,7 +39,7 @@ export default function DashboardScreen() {
   const { files, loading: vaultLoading, error: vaultError } = useVault();
   const { items, deadlines } = useReminders();
   const [notice, setNotice] = useState('');
-  const [expanded, setExpanded] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [hour, setHour] = useState(() => new Date().getHours());
   useEffect(() => {
     const timer = setInterval(() => setHour(new Date().getHours()), 30000);
@@ -147,7 +147,7 @@ export default function DashboardScreen() {
         ...fileRows.slice(1),
         ...reminderRows.slice(1),
       ];
-  const recent = query || expanded ? activity : activity.slice(0, 3);
+  const recent = query ? activity : activity.slice(0, 2);
   return (
     <SafeAreaView style={[styles.fill, { backgroundColor: theme.background }]}>
       <ScrollView
@@ -233,12 +233,16 @@ export default function DashboardScreen() {
                 <ThemedText style={[Typography.button, { marginBottom: 8 }]}>
                   Search Results
                 </ThemedText>
-              ) : (
+              ) : activity.length > 2 ? (
                 <SectionHeading
                   title="Recent Activity"
-                  action={expanded ? 'Show Less' : 'See All'}
-                  onPress={() => setExpanded(!expanded)}
+                  action="See All"
+                  onPress={() => setActivityOpen(true)}
                 />
+              ) : (
+                <ThemedText accessibilityRole="header" style={[Typography.button, { marginBottom: 8 }]}>
+                  Recent Activity
+                </ThemedText>
               )}
               <ActivityList>
                 {recent.map((item, index) => (
@@ -261,6 +265,61 @@ export default function DashboardScreen() {
         </View>
       </ScrollView>
 
+      {activityOpen && (
+        <Modal
+          transparent
+          visible
+          animationType="fade"
+          onRequestClose={() => setActivityOpen(false)}>
+          <SafeAreaView style={[styles.modalOverlay, { backgroundColor: theme.scrim }]}>
+            <Pressable
+              accessibilityLabel="Dismiss recent activity"
+              style={StyleSheet.absoluteFill}
+              onPress={() => setActivityOpen(false)}
+            />
+            <View
+              accessibilityViewIsModal
+              style={[
+                styles.modalCard,
+                { backgroundColor: theme.card, borderColor: theme.divider },
+              ]}>
+              <View style={[styles.modalHeader, { borderBottomColor: theme.divider }]}>
+                <ThemedText accessibilityRole="header" style={[Typography.heading, styles.fill]}>
+                  Recent Activity
+                </ThemedText>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close recent activity"
+                  hitSlop={8}
+                  onPress={() => setActivityOpen(false)}
+                  style={({ pressed }) => [styles.modalClose, pressed && { opacity: 0.6 }]}>
+                  <Glyph ios="xmark" icon="close" size={20} color={theme.textSecondary} />
+                </Pressable>
+              </View>
+              <ScrollView
+                style={styles.modalScroll}
+                contentContainerStyle={styles.modalBody}
+                showsVerticalScrollIndicator>
+                {activity.map((item, index) => (
+                  <ActivityRow
+                    key={item.key}
+                    label={item.label}
+                    icon={item.icon}
+                    leading={item.leading}
+                    time={item.time}
+                    first={index === 0}
+                    onPress={() => {
+                      setActivityOpen(false);
+                      item.onPress();
+                    }}
+                  />
+                ))}
+              </ScrollView>
+            </View>
+          </SafeAreaView>
+        </Modal>
+      )}
+
       {!!notice && (
         <Dialog title="Coming Soon" close={() => setNotice('')}>
           <ThemedText>{notice} is not available in this demo yet.</ThemedText>
@@ -272,12 +331,13 @@ export default function DashboardScreen() {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  content: { alignItems: 'center', paddingHorizontal: 12, paddingBottom: Spacing.four },
+  content: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 12, paddingBottom: Spacing.three },
   page: { width: '100%', maxWidth: 560 },
   greeting: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: 12,
+    marginTop: 12,
+    marginBottom: 14,
     gap: 12,
     paddingLeft: 4,
   },
@@ -290,7 +350,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 12,
-    marginBottom: 12,
+    marginBottom: 18,
   },
   searchIcon: { width: 18, height: 18 },
   input: { flex: 1, minWidth: 0, minHeight: 38, paddingVertical: 8, paddingHorizontal: 0 },
@@ -299,9 +359,39 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     marginHorizontal: -4,
-    marginTop: 16,
+    marginTop: 12,
     marginBottom: -4,
   },
   cell: { width: '25%', padding: Spacing.one },
-  recent: { marginTop: 12 },
+  recent: { marginTop: 20 },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 18,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: Controls.maxWidth,
+    maxHeight: '80%',
+    borderRadius: Controls.radius,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 18,
+    paddingRight: 8,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modalClose: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalScroll: { flexGrow: 0 },
+  modalBody: { paddingHorizontal: 6, paddingBottom: 8 },
 });

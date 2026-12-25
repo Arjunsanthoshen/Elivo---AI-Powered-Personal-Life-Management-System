@@ -219,6 +219,8 @@ test('NavigationDrawer includes Consistency Check shortcut linking to /reminders
 
   const onCloseCalls = [];
   const tree = NavigationDrawer({ onClose: () => onCloseCalls.push(true), onHelp: () => {}, onLogout: () => {} });
+  assert.ok(!collectElements(tree).some(el => el.type === 'Pressable' && el.props.accessibilityLabel === 'Reminders'), 'Sidebar must not contain Reminders');
+  assert.ok(!collectElements(tree).some(el => el.type === 'Pressable' && el.props.accessibilityLabel === 'Help & Support'), 'Sidebar must not contain Help & Support');
   const consistencyItem = collectElements(tree).find(el => el.type === 'Pressable' && el.props.accessibilityLabel === 'Consistency Check');
   assert.ok(consistencyItem, 'Sidebar must contain Consistency Check');
   consistencyItem.props.onPress();

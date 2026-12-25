@@ -52,9 +52,13 @@ export const modules = [
 ] as const;
 export const goals = { label: 'Goals', icon: require('@/assets/images/dashboard/goals.png') };
 
+export const ADMIN_AVATAR_INDEX = 3;
+export const ADMIN_AVATAR_CODE = '$';
+
 export const avatars = [
   require('@/assets/images/dashboard/avatar.png'),
   require('@/assets/images/dashboard/leaves.png'),
   require('@/assets/images/elivo.png'),
+  require('@/assets/images/dashboard/admin-avatar.png'),
 ];
 export const languages = ['English (India)', 'हिन्दी', 'മലയാളം', 'தமிழ்'];

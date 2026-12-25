@@ -15,7 +15,7 @@ import { useProfile } from '@/components/profile/provider';
 import { ProfileStatus } from '@/components/profile/ui';
 import { ModuleScreen } from '@/components/module-screen';
 import { ThemedText } from '@/components/themed-text';
-import { avatars } from '@/constants/dashboard';
+import { ADMIN_AVATAR_CODE, ADMIN_AVATAR_INDEX, avatars } from '@/constants/dashboard';
 import { Typography } from '@/constants/theme';
 import { useCardStyle } from '@/hooks/use-card-style';
 import { useTheme } from '@/hooks/use-theme';
@@ -30,6 +30,9 @@ const actions = [
 type Panel = (typeof actions)[number][0] | 'Choose Avatar';
 export default function Account() {
   const [panel, setPanel] = useState<Panel>();
+  const [adminPrompt, setAdminPrompt] = useState(false);
+  const [adminCode, setAdminCode] = useState('');
+  const [adminError, setAdminError] = useState<string>();
   const { prefs, save, error } = usePreferences();
   const { profile, email, retry } = useProfile();
   const { files, loading: vaultLoading, error: vaultError, refresh: refreshVault } = useVault();
@@ -37,7 +40,19 @@ export default function Account() {
   const usage = vaultLoading ? 'Loading documents…' : vaultError ? 'Document storage unavailable' : `${formatSize(size)} · ${files.length} documents`;
   const card = useCardStyle();
   const theme = useTheme();
-  const close = () => setPanel(undefined);
+  const close = () => {
+    setPanel(undefined);
+    setAdminPrompt(false);
+    setAdminCode('');
+    setAdminError(undefined);
+  };
+  async function unlockAdminAvatar() {
+    if (adminCode.trim() !== ADMIN_AVATAR_CODE) {
+      setAdminError('Invalid code. Try again.');
+      return;
+    }
+    if (await save({ avatar: ADMIN_AVATAR_INDEX })) close();
+  }
   return (
     <ModuleScreen>
       <Heading title="My Account" description="Manage your profile and account settings." />
@@ -158,39 +173,123 @@ export default function Account() {
         panel && (
           <Dialog title={panel} close={close}>
             {panel === 'Choose Avatar' && (
-              <>
-                <ThemedText>Choose a local picture for your profile.</ThemedText>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    justifyContent: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}>
-                  {avatars.map((source, avatar) => (
-                    <Pressable
-                      key={avatar}
-                      accessibilityRole="button"
-                      accessibilityLabel={['Portrait', 'Leaves', 'Elivo logo'][avatar]}
-                      accessibilityState={{ selected: prefs.avatar === avatar }}
-                      onPress={async () => {
-                        if (await save({ avatar })) close();
-                      }}>
-                      <Image
-                        source={source}
-                        style={{
-                          width: 66,
-                          height: 66,
-                          borderRadius: 33,
-                          backgroundColor: theme.tile,
-                          borderColor: prefs.avatar === avatar ? theme.accent : theme.divider,
-                          borderWidth: 2,
-                        }}
-                      />
-                    </Pressable>
-                  ))}
-                </View>
-              </>
+              adminPrompt ? (
+                <>
+                  <View style={{ alignItems: 'center', gap: 8 }}>
+                    <Image
+                      source={avatars[ADMIN_AVATAR_INDEX]}
+                      style={{
+                        width: 78,
+                        height: 78,
+                        borderRadius: 39,
+                        borderWidth: 2,
+                        borderColor: theme.accent,
+                        backgroundColor: theme.tile,
+                      }}
+                    />
+                    <ThemedText type="smallBold">Administrator Avatar</ThemedText>
+                    <ThemedText type="small" themeColor="textSecondary" style={{ textAlign: 'center' }}>
+                      Enter the administrator code to unlock this avatar.
+                    </ThemedText>
+                  </View>
+                  <FormInput
+                    label="Administrator code"
+                    icon={require('@/assets/images/icons/lock.png')}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="done"
+                    placeholder="Enter code"
+                    value={adminCode}
+                    onChangeText={(value) => {
+                      setAdminCode(value);
+                      if (adminError) setAdminError(undefined);
+                    }}
+                    onSubmitEditing={() => void unlockAdminAvatar()}
+                    error={adminError}
+                  />
+                  <Button label="Unlock" onPress={() => void unlockAdminAvatar()} />
+                  <Button
+                    label="Back"
+                    variant="outline"
+                    onPress={() => {
+                      setAdminPrompt(false);
+                      setAdminCode('');
+                      setAdminError(undefined);
+                    }}
+                  />
+                </>
+              ) : (
+                <>
+                  <ThemedText>Choose a local picture for your profile.</ThemedText>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'center',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}>
+                    {avatars.map((source, avatar) => {
+                      const isAdmin = avatar === ADMIN_AVATAR_INDEX;
+                      const selected = prefs.avatar === avatar;
+                      return (
+                        <Pressable
+                          key={avatar}
+                          accessibilityRole="button"
+                          accessibilityLabel={['Portrait', 'Leaves', 'Elivo logo', 'Administrator'][avatar]}
+                          accessibilityState={{ selected }}
+                          onPress={async () => {
+                            if (isAdmin && !selected) {
+                              setAdminCode('');
+                              setAdminError(undefined);
+                              setAdminPrompt(true);
+                              return;
+                            }
+                            if (await save({ avatar })) close();
+                          }}
+                          style={{ alignItems: 'center', gap: 4 }}>
+                          <View>
+                            <Image
+                              source={source}
+                              style={{
+                                width: 66,
+                                height: 66,
+                                borderRadius: 33,
+                                backgroundColor: theme.tile,
+                                borderColor: selected ? theme.accent : theme.divider,
+                                borderWidth: 2,
+                              }}
+                            />
+                            {isAdmin && !selected && (
+                              <View
+                                style={{
+                                  position: 'absolute',
+                                  right: -2,
+                                  bottom: -2,
+                                  width: 22,
+                                  height: 22,
+                                  borderRadius: 11,
+                                  backgroundColor: theme.card,
+                                  borderWidth: 1,
+                                  borderColor: theme.divider,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}>
+                                <Glyph ios="lock.fill" icon="lock" size={12} color={theme.accent} />
+                              </View>
+                            )}
+                          </View>
+                          {isAdmin && (
+                            <ThemedText style={Typography.compact} themeColor={selected ? 'accent' : 'textSecondary'}>
+                              Admin
+                            </ThemedText>
+                          )}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              )
             )}
             {panel === 'Personal Info' && <Profile close={close} />}
             {panel === 'Change Password' && <PasswordForm />}

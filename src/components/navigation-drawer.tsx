@@ -26,7 +26,6 @@ const sections = [
     'Workspace',
     [
       ['Dashboard', '/dashboard', 'square.grid.2x2', 'dashboard'],
-      ['Reminders', '/reminders', 'bell', 'notifications'],
       ['Consistency Check', '/reminders/consistency', 'checkmark.shield', 'fact_check'],
       ['Choose Your Modules', '/modules', 'slider.horizontal.3', 'tune'],
     ],
@@ -35,7 +34,6 @@ const sections = [
     'Preferences',
     [
       ['Settings', '/settings', 'gearshape', 'settings'],
-      ['Help & Support', 'help', 'questionmark.circle', 'help'],
     ],
   ],
 ] as const;
@@ -47,7 +45,7 @@ type DrawerProps = {
   onLogout: () => void;
 };
 
-export function NavigationDrawer({ onClose, onHelp, onLogout }: DrawerProps) {
+export function NavigationDrawer({ onClose, onLogout }: DrawerProps) {
   const { prefs } = usePreferences();
   const { profile } = useProfile();
   const name = profile.data?.name || 'Elivo';
@@ -73,7 +71,6 @@ export function NavigationDrawer({ onClose, onHelp, onLogout }: DrawerProps) {
     animate(false, after);
   }
   function select(destination: Destination) {
-    if (destination === 'help') return close(onHelp);
     close(() => {
       onClose();
       if (pathname === destination) return;

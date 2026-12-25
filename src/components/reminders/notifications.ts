@@ -1,11 +1,13 @@
 import { isRunningInExpoGo } from 'expo';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import {
+  addNotificationReceivedListener,
   AndroidImportance,
   AndroidNotificationPriority,
   AndroidNotificationVisibility,
   cancelScheduledNotificationAsync,
   getAllScheduledNotificationsAsync,
+  getExactAlarmPermissionsAsync,
   getPermissionsAsync,
   PermissionStatus,
   requestPermissionsAsync,
@@ -28,6 +30,7 @@ const DEFAULT_ALERT_MINUTE = 0;
 export const PENDING_DELIVERY_GRACE_MS = 5 * 60 * 1000;
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'undetermined' | 'unavailable';
+export type ExactAlarmPermissionState = 'granted' | 'denied' | 'unavailable';
 
 export function shouldShowNotificationWarning(enabled: boolean, state: NotificationPermissionState): boolean {
   return enabled && state === 'denied';
@@ -88,8 +91,26 @@ export function isExpoGoEnvironment(): boolean {
 }
 
 let handlerConfigured = false;
+let receivedListenerConfigured = false;
 let androidChannelState: 'unknown' | 'ready' | 'expogo_fallback' = 'unknown';
 let channelDiagnosticLogged = false;
+let exactAlarmWarningLogged = false;
+
+export function computeDeliveryDelayMs(triggerMs: number, receivedMs: number): number {
+  return receivedMs - triggerMs;
+}
+
+export async function getExactAlarmPermissionStatus(): Promise<ExactAlarmPermissionState> {
+  if (Platform.OS !== 'android') return Platform.OS === 'web' ? 'unavailable' : 'granted';
+  try {
+    if (typeof getExactAlarmPermissionsAsync !== 'function') return 'unavailable';
+    const response = await getExactAlarmPermissionsAsync();
+    if (response.granted || response.status === PermissionStatus.GRANTED) return 'granted';
+    return 'denied';
+  } catch {
+    return 'unavailable';
+  }
+}
 
 function collectErrorText(error: unknown, depth = 0): string {
   if (error == null || depth > 3) return '';
@@ -124,16 +145,39 @@ function isExpoGoChannelNpe(error: unknown): boolean {
 }
 
 export function configureReminderNotifications() {
-  if (Platform.OS === 'web' || handlerConfigured) return;
-  handlerConfigured = true;
-  setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
-  });
+  if (Platform.OS === 'web') return;
+  if (!handlerConfigured) {
+    handlerConfigured = true;
+    setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      }),
+    });
+  }
+  if (
+    !receivedListenerConfigured
+    && typeof __DEV__ !== 'undefined'
+    && __DEV__
+    && typeof addNotificationReceivedListener === 'function'
+  ) {
+    receivedListenerConfigured = true;
+    addNotificationReceivedListener(notification => {
+      const identifier = notification?.request?.identifier ?? '';
+      if (!identifier.startsWith(REMINDER_NOTIFICATION_PREFIX)) return;
+      const content = notification?.request?.content as { data?: Record<string, unknown> } | undefined;
+      const triggerMs = typeof content?.data?.triggerMs === 'number' ? content.data.triggerMs : undefined;
+      const receivedMs = Date.now();
+      console.log('[reminders][timing] received', {
+        identifier,
+        intendedIso: triggerMs !== undefined ? new Date(triggerMs).toISOString() : null,
+        receivedIso: new Date(receivedMs).toISOString(),
+        deliveryDelayMs: triggerMs !== undefined ? computeDeliveryDelayMs(triggerMs, receivedMs) : null,
+      });
+    });
+  }
 }
 
 function mapPermissionStatus(status: NotificationPermissionsStatus): NotificationPermissionState {
@@ -280,7 +324,14 @@ const nativeDriver: NotificationDriver = {
   },
   schedule: async (request) => {
     if (Platform.OS === 'web') return;
-    await scheduleNotificationAsync({
+    const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+    const intendedMs = request.triggerDate.getTime();
+    const triggerDate = new Date(intendedMs);
+    const exactAlarmStatus = isDev && Platform.OS === 'android'
+      ? await getExactAlarmPermissionStatus()
+      : undefined;
+    const startedMs = Date.now();
+    const scheduledId = await scheduleNotificationAsync({
       identifier: request.identifier,
       content: {
         title: request.title,
@@ -291,13 +342,34 @@ const nativeDriver: NotificationDriver = {
       },
       trigger: {
         type: SchedulableTriggerInputTypes.DATE,
-        date: request.triggerDate,
+        date: triggerDate,
         ...(Platform.OS === 'android' && {
           ...(androidChannelState === 'ready' && { channelId: REMINDER_CHANNEL_ID }),
           delivery: 'alarmClock',
         }),
       },
     });
+    if (isDev) {
+      const finishedMs = Date.now();
+      console.log('[reminders][timing] scheduled', {
+        identifier: scheduledId ?? request.identifier,
+        intendedIso: triggerDate.toISOString(),
+        intendedMs,
+        leadTimeMs: intendedMs - startedMs,
+        schedulingLatencyMs: finishedMs - startedMs,
+        channelMode: Platform.OS === 'android' ? androidChannelState : 'n/a',
+        ...(exactAlarmStatus !== undefined && { exactAlarmStatus }),
+      });
+      if (Platform.OS === 'android' && exactAlarmStatus === 'denied' && !exactAlarmWarningLogged) {
+        exactAlarmWarningLogged = true;
+        console.warn(
+          '[reminders][timing] Exact alarm permission is denied on Android; '
+          + 'expo-notifications falls back from setAlarmClock() to inexact setAndAllowWhileIdle(), '
+          + 'which commonly delays delivery by 5–10+ seconds (or minutes in Doze). '
+          + 'Enable "Alarms & reminders" for this app/Expo Go or test in a dev build.',
+        );
+      }
+    }
   },
   cancel: async (identifier) => {
     if (Platform.OS === 'web') return;

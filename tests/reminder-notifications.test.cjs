@@ -36,6 +36,8 @@ const notifications = loadModule('src/components/reminders/notifications.ts', {
     ExecutionEnvironment: { StoreClient: 'storeClient', Standalone: 'standalone', Bare: 'bare' },
   },
   'expo-notifications': {
+    addNotificationReceivedListener: () => ({ remove: () => {} }),
+    getExactAlarmPermissionsAsync: async () => ({ status: 'granted', granted: true, canAskAgain: true, expires: 'never' }),
     setNotificationHandler: () => {},
     getPermissionsAsync: async () => mockNativePermissionResponse,
     getAllScheduledNotificationsAsync: async () => [],
@@ -729,6 +731,8 @@ test('Expo Go channel NPE falls back once to default channel even when NPE is ne
       ExecutionEnvironment: { StoreClient: 'storeClient', Standalone: 'standalone', Bare: 'bare' },
     },
     'expo-notifications': {
+      addNotificationReceivedListener: () => ({ remove: () => {} }),
+      getExactAlarmPermissionsAsync: async () => ({ status: 'granted', granted: true, canAskAgain: true, expires: 'never' }),
       setNotificationHandler: () => {},
       getPermissionsAsync: async () => mockNativePermissionResponse,
       getAllScheduledNotificationsAsync: async () => [],
@@ -838,4 +842,108 @@ test('editing replaces previous scheduled notification and deleting/disabling re
   assert.equal((await notifications.syncReminderNotifications([edited], true, { now, driver: fake.driver })).scheduled, 1);
   assert.equal((await notifications.syncReminderNotifications([], true, { now, driver: fake.driver })).cancelled, 1);
   assert.equal(fake.scheduled.size, 0);
+});
+
+test('timing diagnostics preserve exact ms timestamps, report exact alarm status, and measure delivery delay', async () => {
+  const scheduledCalls = [];
+  let receivedHandler;
+  const logged = [];
+  const warned = [];
+  const origDev = global.__DEV__;
+  const origLog = console.log;
+  const origWarn = console.warn;
+  global.__DEV__ = true;
+  console.log = (...args) => logged.push(args);
+  console.warn = (...args) => warned.push(args);
+
+  const loadWithExact = (exactResp, os = 'android') =>
+    loadModule('src/components/reminders/notifications.ts', {
+      expo: { isRunningInExpoGo: () => false },
+      'expo-constants': { __esModule: true, default: { executionEnvironment: 'standalone', appOwnership: null }, ExecutionEnvironment: { StoreClient: 'storeClient' } },
+      'expo-notifications': {
+        addNotificationReceivedListener: fn => { receivedHandler = fn; return { remove: () => {} }; },
+        AndroidImportance: { HIGH: 4 },
+        AndroidNotificationPriority: { HIGH: 'high' },
+        AndroidNotificationVisibility: { PUBLIC: 1 },
+        PermissionStatus: { GRANTED: 'granted', DENIED: 'denied', UNDETERMINED: 'undetermined' },
+        SchedulableTriggerInputTypes: { DATE: 'date' },
+        getPermissionsAsync: async () => ({ status: 'granted', granted: true, canAskAgain: true }),
+        requestPermissionsAsync: async () => ({ status: 'granted', granted: true, canAskAgain: true }),
+        getExactAlarmPermissionsAsync: async () => {
+          if (exactResp instanceof Error) throw exactResp;
+          return exactResp;
+        },
+        setNotificationChannelAsync: async () => {},
+        setNotificationHandler: () => {},
+        getAllScheduledNotificationsAsync: async () => [],
+        scheduleNotificationAsync: async payload => { scheduledCalls.push(payload); return payload.identifier; },
+        cancelScheduledNotificationAsync: async () => {},
+      },
+      'react-native': { Linking: { openSettings: async () => {} }, Platform: { OS: os } },
+      '@/lib/date': dateUtils,
+      './data': data,
+    });
+
+  try {
+    // 1. Exact alarm granted -> no warning, exact ms preserved for 10s, 30s, and 5m ahead.
+    const grantedMod = loadWithExact({ status: 'granted', granted: true });
+    assert.equal(await grantedMod.getExactAlarmPermissionStatus(), 'granted');
+    assert.equal(grantedMod.computeDeliveryDelayMs(1_000_000, 1_006_250), 6250);
+    const now = new Date('2026-12-25T10:00:00.000Z');
+    for (const [id, leadMs] of [['t10', 10_000], ['t30', 30_000], ['t300', 300_000]]) {
+      const target = new Date(now.getTime() + leadMs);
+      await grantedMod.syncReminderNotifications([{
+        id,
+        title: `Test ${id}`,
+        due: data.dayNumber(2026, 11, 25),
+        icon: 'date',
+        timing: 'On due date',
+        notes: 'Sensitive note',
+        completed: false,
+        scheduledAt: target.toISOString(),
+      }], true, { now });
+      const call = scheduledCalls.at(-1);
+      assert.equal(call.trigger.type, 'date');
+      assert.equal(call.trigger.delivery, 'alarmClock');
+      assert.equal(call.trigger.date.getTime(), target.getTime());
+    }
+    assert.equal(warned.length, 0);
+
+    // 2. Exact alarm denied -> status reports denied and logs a single diagnostic warning (no content leaked).
+    const deniedMod = loadWithExact({ status: 'denied', granted: false });
+    assert.equal(await deniedMod.getExactAlarmPermissionStatus(), 'denied');
+    const soon = new Date(now.getTime() + 120_000);
+    await deniedMod.syncReminderNotifications([{
+      id: 'd1',
+      title: 'Private Title',
+      due: data.dayNumber(2026, 11, 25),
+      icon: 'date',
+      timing: 'On due date',
+      notes: 'Private Note',
+      completed: false,
+      scheduledAt: soon.toISOString(),
+    }], true, { now });
+    assert.equal(warned.length, 1);
+    assert.match(warned[0].join(' '), /Exact alarm permission is denied/);
+    const serializedLogs = JSON.stringify(logged);
+    assert.doesNotMatch(serializedLogs, /Private Title|Private Note|Sensitive note/);
+
+    // 3. Receipt listener ignores unrelated notifications and logs delivery delay for Elivo reminders.
+    const prevLogCount = logged.length;
+    receivedHandler({ request: { identifier: 'other-app', content: { data: { triggerMs: Date.now() } } } });
+    assert.equal(logged.length, prevLogCount);
+    const triggerMs = Date.now() - 420;
+    receivedHandler({ request: { identifier: 'elivo-reminder:d1', content: { data: { triggerMs } } } });
+    assert.equal(logged.length, prevLogCount + 1);
+    assert.equal(logged.at(-1)[0], '[reminders][timing] received');
+    assert.ok(logged.at(-1)[1].deliveryDelayMs >= 420);
+
+    // 4. Error from getExactAlarmPermissionsAsync fails gracefully to 'unavailable'.
+    const errorMod = loadWithExact(new Error('not supported'));
+    assert.equal(await errorMod.getExactAlarmPermissionStatus(), 'unavailable');
+  } finally {
+    global.__DEV__ = origDev;
+    console.log = origLog;
+    console.warn = origWarn;
+  }
 });
