@@ -31,11 +31,11 @@ async def run():
         # upload twice while multiple private documents are present.
         for _ in range(2):
             for doc, original, _, _ in uploaded:
-                url = a["client"].storage.from_(settings.supabase_health_bucket).create_signed_url(doc["storage_path"], 300)["signedURL"]
+                url = a["client"].storage.from_(settings.supabase_documents_bucket).create_signed_url(doc["storage_path"], 300)["signedURL"]
                 response = await transfer.get(url, headers={"Cache-Control": "no-store"})
                 assert response.status_code == 200 and response.content == original
                 try:
-                    b["client"].storage.from_(settings.supabase_health_bucket).create_signed_url(doc["storage_path"], 300)
+                    b["client"].storage.from_(settings.supabase_documents_bucket).create_signed_url(doc["storage_path"], 300)
                 except Exception:
                     pass
                 else:

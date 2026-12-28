@@ -18,7 +18,7 @@ from test_text_extraction import sample_pdf, sample_image
 ROOT = Path(__file__).resolve().parents[2]
 settings = get_settings()
 admin = get_service_client()
-bucket = admin.storage.from_(settings.supabase_health_bucket)
+bucket = admin.storage.from_(settings.supabase_documents_bucket)
 accounts = []
 
 
@@ -41,7 +41,7 @@ def upload(account, data, mime):
     path = f"{account['id']}/vault/{doc_id}.{extension}"
     artifact = f"{account['id']}/.elivo-extraction/{doc_id}.json"
     account["paths"].extend([path, artifact])
-    account["client"].storage.from_(settings.supabase_health_bucket).upload(
+    account["client"].storage.from_(settings.supabase_documents_bucket).upload(
         path, data, {"content-type": mime, "upsert": "false"}
     )
     doc = {"id": doc_id, "owner_user_id": account["id"], "title": "Synthetic extraction test",
@@ -122,7 +122,7 @@ async def run():
             assert (await get(actor, doc)).status_code == 404
             assert (await extract(actor, doc)).status_code == 404
             try:
-                actor["client"].storage.from_(settings.supabase_health_bucket).download(artifact)
+                actor["client"].storage.from_(settings.supabase_documents_bucket).download(artifact)
             except Exception:
                 pass
             else:

@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
+    supabase_documents_bucket: str = "documents"
     supabase_health_bucket: str = "documents"
     supabase_food_bucket: str = "food-logs"
 

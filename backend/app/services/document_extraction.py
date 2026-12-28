@@ -38,6 +38,16 @@ def is_legacy_health_document(document: dict) -> bool:
             and filename.rsplit(".", 1)[0] != str(document["id"]))
 
 
+def document_bucket(document: dict) -> str:
+    """Resolve the Storage bucket for a document row without altering paths."""
+    settings = get_settings()
+    return (
+        settings.supabase_health_bucket
+        if is_legacy_health_document(document)
+        else settings.supabase_documents_bucket
+    )
+
+
 def transition_status(client, document: dict, previous: str, target: str) -> bool:
     """Compare-and-set prevents competing requests claiming the same document."""
     result = (client.table("documents").update({"processing_status": target})
@@ -52,7 +62,7 @@ def extract_owned_pages(client, document: dict) -> list[ExtractedPage]:
     size = document.get("file_size_bytes")
     if size is not None and not 0 < size <= settings.max_upload_bytes:
         raise ValueError("Document size is outside the extraction limit.")
-    file_bytes = client.storage.from_(settings.supabase_health_bucket).download(document["storage_path"])
+    file_bytes = client.storage.from_(document_bucket(document)).download(document["storage_path"])
     if not 0 < len(file_bytes) <= settings.max_upload_bytes:
         raise ValueError("Downloaded document size is outside the extraction limit.")
     if size is not None and size != len(file_bytes):
@@ -94,7 +104,7 @@ def save_extracted_pages(client, document: dict, pages: list[ExtractedPage], *, 
         "pages": [asdict(page) for page in pages],
         "original_filename": document_filename(document) if original_filename is _FILENAME_UNSET else original_filename,
     }
-    client.storage.from_(get_settings().supabase_health_bucket).upload(
+    client.storage.from_(document_bucket(document)).upload(
         path, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         file_options={"content-type": "application/json", "upsert": "true", "cache-control": "0"},
     )
@@ -102,7 +112,7 @@ def save_extracted_pages(client, document: dict, pages: list[ExtractedPage], *, 
 
 def load_extraction_artifact(client, document: dict) -> dict | None:
     try:
-        data = client.storage.from_(get_settings().supabase_health_bucket).download(_artifact_path(document))
+        data = client.storage.from_(document_bucket(document)).download(_artifact_path(document))
     except StorageApiError as exc:
         if str(exc.status) == "404" or exc.code in {"NoSuchKey", "ObjectNotFound"}:
             return None
@@ -148,7 +158,7 @@ def save_analysis_failure(client, document: dict, reason: str) -> None:
     if artifact is None:
         return
     artifact["analysis_failure"] = reason
-    client.storage.from_(get_settings().supabase_health_bucket).upload(
+    client.storage.from_(document_bucket(document)).upload(
         _artifact_path(document), json.dumps(artifact, ensure_ascii=False).encode("utf-8"),
         file_options={"content-type": "application/json", "upsert": "true", "cache-control": "0"},
     )

@@ -520,3 +520,25 @@ test('hash reservation precedes storage and independent retries recover one owne
  const wrong=setup([],{});await assert.rejects(wrong.service.uploadHashedDocument(user,'another',draft,pdf,fingerprint,data.displayFile({...row,owner_user_id:'other'})),wrong.service.UnconfirmedDocumentOperation);
  assert.equal(wrong.storageCalls.length,0);
 });
+
+test('DOCUMENT_BUCKET defaults to documents and honours EXPO_PUBLIC_SUPABASE_DOCUMENTS_BUCKET', () => {
+  const previous = process.env.EXPO_PUBLIC_SUPABASE_DOCUMENTS_BUCKET;
+  try {
+    delete process.env.EXPO_PUBLIC_SUPABASE_DOCUMENTS_BUCKET;
+    const defaultService = load('src/components/documents/service.ts', {
+      '@/lib/supabase': { supabase: { storage: { from: () => ({}) } } },
+      './data': data,
+    });
+    assert.equal(defaultService.DOCUMENT_BUCKET, 'documents');
+
+    process.env.EXPO_PUBLIC_SUPABASE_DOCUMENTS_BUCKET = ' custom-documents ';
+    const customService = load('src/components/documents/service.ts', {
+      '@/lib/supabase': { supabase: { storage: { from: () => ({}) } } },
+      './data': data,
+    });
+    assert.equal(customService.DOCUMENT_BUCKET, 'custom-documents');
+  } finally {
+    if (previous === undefined) delete process.env.EXPO_PUBLIC_SUPABASE_DOCUMENTS_BUCKET;
+    else process.env.EXPO_PUBLIC_SUPABASE_DOCUMENTS_BUCKET = previous;
+  }
+});

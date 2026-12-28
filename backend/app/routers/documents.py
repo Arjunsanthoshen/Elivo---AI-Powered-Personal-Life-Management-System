@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.core.supabase import AuthenticatedUser, get_current_user, get_user_client, get_service_client
 from app.services.document_categories import PENDING_CATEGORY, assign_pending_category
 from app.services.document_extraction import (
-    DocumentNotFound, owned_document, is_legacy_health_document, transition_status,
+    DocumentNotFound, document_bucket, owned_document, is_legacy_health_document, transition_status,
     extract_owned_pages, load_extracted_pages, load_analysis_source, save_extracted_pages, load_extraction_artifact, save_analysis_failure,
 )
 
@@ -97,7 +97,7 @@ def find_duplicate(body: DuplicateLookup, response: Response,
             except DocumentNotFound:
                 continue
             try:
-                data = client.storage.from_(get_settings().supabase_health_bucket).download(document["storage_path"])
+                data = client.storage.from_(document_bucket(document)).download(document["storage_path"])
             except StorageApiError as exc:
                 if str(exc.status) == "404" or exc.code in {"NoSuchKey", "ObjectNotFound"}:
                     continue
