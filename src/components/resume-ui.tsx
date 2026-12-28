@@ -28,19 +28,29 @@ export function ResumePage({ children, footer }: { children: ReactNode; footer?:
   return <View style={[styles.page, { backgroundColor: theme.background }]}>{children}{footer}</View>;
 }
 
-export function ResumeTopBar({ backToDashboard = false }: { backToDashboard?: boolean }) {
+export function ResumeTopBar({
+  backToDashboard = false,
+  rightChip,
+}: {
+  backToDashboard?: boolean;
+  rightChip?: ReactNode;
+}) {
   const theme = useTheme();
   return (
     <View style={styles.topBar}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Go back" hitSlop={12}
-        onPress={() => (backToDashboard ? router.replace('/dashboard') : router.back())} style={styles.backButton}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Go back"
+        hitSlop={12}
+        onPress={() => (backToDashboard ? router.replace('/dashboard') : router.back())}
+        style={styles.backButton}>
         <Text style={[styles.backArrow, { color: theme.text }]}>{String.fromCharCode(8592)}</Text>
       </Pressable>
       <View style={styles.brand}>
         <Image source={require('@/assets/images/elivo.png')} style={styles.brandMark} />
         <Text style={[styles.wordmark, { color: theme.text }]}>Elivo</Text>
       </View>
-      <View style={styles.backButton} />
+      <View style={styles.rightSlot}>{rightChip}</View>
     </View>
   );
 }
@@ -108,7 +118,8 @@ export function CheckMark({ checked, onPress }: { checked: boolean; onPress: () 
 const styles = StyleSheet.create({
   page: { flex: 1 },
   topBar: { height: 54, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  backButton: { width: 42, height: 42, alignItems: 'flex-start', justifyContent: 'center' },
+  backButton: { minWidth: 42, height: 42, alignItems: 'flex-start', justifyContent: 'center' },
+  rightSlot: { minWidth: 42, height: 42, alignItems: 'flex-end', justifyContent: 'center' },
   backArrow: { fontSize: 27, lineHeight: 32, fontWeight: '400' },
   brand: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
   brandMark: { width: 29, height: 29 }, wordmark: { fontSize: 22, lineHeight: 28, fontWeight: '800', letterSpacing: -0.6 },

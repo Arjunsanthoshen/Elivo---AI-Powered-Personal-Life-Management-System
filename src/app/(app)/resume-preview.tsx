@@ -1,115 +1,557 @@
-import * as Print from 'expo-print';
-import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useProfile } from '@/components/profile/provider';
-import { ProfileStatus } from '@/components/profile/ui';
 
-import { CategoryIcon, ResumeIntro, ResumePage, ResumeTopBar, useResumePalette } from '@/components/resume-ui';
-import { buildResumeHtml, defaultResumeSections, getResumeSections, type ResumeSectionKey } from '@/constants/resume';
+import { useResume } from '@/components/resume/store';
+import type { ResumeContent } from '@/components/resume/types';
+import {
+  ResumeIntro,
+  ResumePage,
+  ResumeTopBar,
+  useResumePalette,
+} from '@/components/resume-ui';
 
-const paperColors = { teal: '#0D9488', ink: '#0F172A', muted: '#64748B' };
+type EditableSection =
+  | 'summary'
+  | 'skills'
+  | 'education'
+  | 'internships'
+  | 'projects';
 
 export default function ResumePreviewScreen() {
   const palette = useResumePalette();
-  const { profile, education, retry } = useProfile();
-  const resumeSections = getResumeSections(education.data);
-  const name = profile.data?.name.trim() || '';
-  const initials = name.split(/\s+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join('');
-  const unavailable = !name || profile.loading || !!profile.error || education.loading || !!education.error;
-  const params = useLocalSearchParams<{ role?: string; template?: string; sections?: string }>();
-  const role = firstParam(params.role, 'Software Engineer Intern');
-  const template = firstParam(params.template, 'Clean');
-  const keys = firstParam(params.sections, defaultResumeSections.join(','))
-    .split(',').filter((key): key is ResumeSectionKey => resumeSections.some((section) => section.key === key));
-  const selected = resumeSections.filter((section) => keys.includes(section.key) && section.entries.length > 0);
-  const [printing, setPrinting] = useState(false);
+  const {
+    currentVersion,
+    savingEdit,
+    updateCurrentContent,
+    exportingFormat,
+    exportResume,
+  } = useResume();
 
-  async function exportPdf() {
-    if (unavailable || printing) return;
-    setPrinting(true);
-    try {
-      await Print.printAsync({ html: buildResumeHtml(name, role, selected) });
-    } catch {
-      Alert.alert('Could not open PDF export', 'Please try again in a moment.');
-    } finally {
-      setPrinting(false);
+  const [editingSection, setEditingSection] = useState<EditableSection | null>(null);
+  const [draftText, setDraftText] = useState('');
+
+  if (!currentVersion) {
+    return (
+      <SafeAreaView style={[styles.safe, { backgroundColor: palette.background }]} edges={['top', 'bottom']}>
+        <ResumePage>
+          <ResumeTopBar />
+          <View style={styles.emptyWrap}>
+            <Text style={[styles.emptyTitle, { color: palette.ink }]}>No resume generated yet</Text>
+            <Text style={[styles.emptySub, { color: palette.muted }]}>
+              Go back to Select Information and tap Generate Resume.
+            </Text>
+          </View>
+        </ResumePage>
+      </SafeAreaView>
+    );
+  }
+
+  const { content, template_id: templateId, include_photo: includePhoto, version_label: versionLabel, target_role: targetRole } = currentVersion;
+  const isAtsSafe = templateId === 'ats_safe';
+  const showPhoto = includePhoto && !isAtsSafe;
+
+  const contactParts = [
+    content.contact.email,
+    content.contact.phone,
+    content.contact.linkedin_url,
+    content.contact.github_url,
+    content.contact.location,
+  ].filter(Boolean);
+
+  const initials = (content.contact.full_name || 'Candidate')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? '')
+    .join('');
+
+  function openEditor(section: EditableSection) {
+    if (section === 'summary') {
+      setDraftText(content.summary);
+    } else if (section === 'skills') {
+      setDraftText(content.skills.join(', '));
+    } else if (section === 'education') {
+      setDraftText(
+        content.education
+          .map((e) => [e.degree, e.institution, e.date_range, e.details].filter(Boolean).join(' | '))
+          .join('\n'),
+      );
+    } else if (section === 'internships') {
+      setDraftText(
+        content.internships
+          .map((i) =>
+            [`${i.role} | ${i.organization} | ${i.date_range}`, ...i.bullets.map((b) => `- ${b}`)].join('\n'),
+          )
+          .join('\n\n'),
+      );
+    } else if (section === 'projects') {
+      setDraftText(
+        content.projects
+          .map((p) =>
+            [`${p.name} | ${p.tech_stack} | ${p.date_range}`, ...p.bullets.map((b) => `- ${b}`)].join('\n'),
+          )
+          .join('\n\n'),
+      );
+    }
+    setEditingSection(section);
+  }
+
+  async function saveEditor() {
+    if (!editingSection) return;
+    const next: ResumeContent = { ...content };
+
+    if (editingSection === 'summary') {
+      next.summary = draftText.trim();
+    } else if (editingSection === 'skills') {
+      next.skills = draftText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } else if (editingSection === 'education') {
+      next.education = draftText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [degree = '', institution = '', date_range = '', details = ''] = line
+            .split('|')
+            .map((p) => p.trim());
+          return { degree, institution, date_range, details };
+        });
+    } else if (editingSection === 'internships') {
+      next.internships = draftText
+        .split(/\n\s*\n/)
+        .map((block) => block.trim())
+        .filter(Boolean)
+        .map((block) => {
+          const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+          const [role = '', organization = '', date_range = ''] = (lines[0] ?? '')
+            .split('|')
+            .map((p) => p.trim());
+          const bullets = lines.slice(1).map((l) => l.replace(/^[-•]\s*/, '').trim()).filter(Boolean);
+          return { role, organization, date_range, bullets };
+        });
+    } else if (editingSection === 'projects') {
+      next.projects = draftText
+        .split(/\n\s*\n/)
+        .map((block) => block.trim())
+        .filter(Boolean)
+        .map((block) => {
+          const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+          const [name = '', tech_stack = '', date_range = ''] = (lines[0] ?? '')
+            .split('|')
+            .map((p) => p.trim());
+          const bullets = lines.slice(1).map((l) => l.replace(/^[-•]\s*/, '').trim()).filter(Boolean);
+          return { name, tech_stack, date_range, bullets };
+        });
+    }
+
+    const ok = await updateCurrentContent(next);
+    if (ok) {
+      setEditingSection(null);
+    } else {
+      Alert.alert('Save failed', 'Could not save your resume edits. Please try again.');
     }
   }
 
-  const isModern = template === 'Modern';
-  const isProfessional = template === 'Professional';
+  async function handleExport(format: 'docx' | 'pdf') {
+    if (exportingFormat) return;
+    const res = await exportResume(format);
+    if (!res.ok) {
+      Alert.alert(`Could not export ${format.toUpperCase()}`, res.error ?? 'Please try again.');
+    }
+  }
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.background }]} edges={['top', 'bottom']}>
-      <ResumePage footer={<View style={[styles.footer, { backgroundColor: palette.background }]}>
-        <Pressable accessibilityRole="button" disabled={printing || unavailable} onPress={exportPdf} style={({ pressed }) => [styles.exportButton, { backgroundColor: palette.card, borderColor: palette.teal }, pressed && styles.pressed, (printing || unavailable) && styles.disabled]}>
-          {printing ? <ActivityIndicator color={palette.teal} size="small" /> : <Text style={[styles.downloadIcon, { color: palette.teal }]}>{String.fromCharCode(8595)}</Text>}
-          <Text style={[styles.exportText, { color: palette.teal }]}>{printing ? 'Preparing PDF...' : 'Export PDF'}</Text>
-        </Pressable>
-      </View>}>
-        <ResumeTopBar />
+      <ResumePage
+        footer={
+          <View style={[styles.footer, { backgroundColor: palette.background }]}>
+            <View style={styles.exportRow}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!!exportingFormat}
+                onPress={() => void handleExport('docx')}
+                style={({ pressed }) => [
+                  styles.docxButton,
+                  { backgroundColor: palette.card, borderColor: palette.teal },
+                  pressed && styles.pressed,
+                  !!exportingFormat && styles.disabled,
+                ]}>
+                {exportingFormat === 'docx' ? (
+                  <ActivityIndicator color={palette.teal} size="small" />
+                ) : (
+                  <Text style={[styles.docxText, { color: palette.teal }]}>Export DOCX</Text>
+                )}
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                disabled={!!exportingFormat}
+                onPress={() => void handleExport('pdf')}
+                style={({ pressed }) => [
+                  styles.pdfButton,
+                  { backgroundColor: '#0F766E' },
+                  pressed && styles.pressed,
+                  !!exportingFormat && styles.disabled,
+                ]}>
+                {exportingFormat === 'pdf' ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <>
+                    <Text style={styles.pdfDownloadGlyph}>{'\u2193'}</Text>
+                    <Text style={styles.pdfText}>Export PDF</Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        }>
+        <ResumeTopBar
+          rightChip={
+            <View style={[styles.versionChip, { backgroundColor: palette.tile }]}>
+              <Text numberOfLines={1} style={[styles.versionChipText, { color: palette.teal }]}>
+                {versionLabel}
+              </Text>
+            </View>
+          }
+        />
+
         <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-          <ResumeIntro title="Resume Preview" subtitle="Review your resume and export it as a PDF." />
-          <ProfileStatus {...profile} retry={retry} />
-          <ProfileStatus {...education} retry={retry} />
-          {!profile.loading && !profile.error && !name && <Text style={[styles.templateCaption, { color: palette.muted }]}>Add your name in Personal Profile before exporting.</Text>}
-          <View nativeID="resume-document" style={[styles.document, isModern && styles.modernDocument, isProfessional && styles.professionalDocument]}>
-            <View style={[styles.cornerAccent, styles.cornerTop]} />
-            <View style={[styles.cornerAccent, styles.cornerBottom]} />
-            <View style={[styles.profile, isProfessional && styles.profileProfessional]}>
-              {!!initials && <View style={styles.avatar}><Text style={styles.avatarText}>{initials}</Text></View>}
-              <View style={styles.profileInfo}>
-                <Text style={styles.name}>{name || 'Name not provided'}</Text>
-                <Text style={styles.role}>{role}</Text>
-                <View style={[styles.accentBar, isModern && styles.modernBar]} />
+          <ResumeIntro
+            title="Resume Preview"
+            subtitle="Tap any section to edit before exporting."
+          />
+
+          <View
+            nativeID="resume-document"
+            style={[
+              styles.document,
+              templateId === 'modern' && styles.modernDocument,
+              templateId === 'professional' && styles.professionalDocument,
+            ]}>
+            <View style={styles.docHeader}>
+              {showPhoto && !!initials && (
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>{initials}</Text>
+                </View>
+              )}
+              <View style={styles.headerTextWrap}>
+                <Text style={styles.candidateName}>
+                  {content.contact.full_name || 'Candidate Name'}
+                </Text>
+                <Text style={styles.candidateRole}>{targetRole}</Text>
+                {contactParts.length > 0 && (
+                  <Text style={styles.contactLine}>{contactParts.join(' | ')}</Text>
+                )}
               </View>
             </View>
 
-            {selected.map(section => <View key={section.key} style={styles.resumeSection}>
-              <View style={styles.sectionHeading}>
-                <CategoryIcon icon={section.icon} size={27} light />
-                <Text style={styles.sectionTitle}>{section.title}</Text>
+            {/* Summary */}
+            <SectionBlock title="Summary" onEdit={() => openEditor('summary')}>
+              <Text style={styles.bodyText}>
+                {content.summary || 'Tap the pencil icon to add a concise summary.'}
+              </Text>
+            </SectionBlock>
+
+            {/* Skills */}
+            <SectionBlock title="Skills" onEdit={() => openEditor('skills')}>
+              <Text style={styles.bodyText}>
+                {content.skills.length > 0 ? content.skills.join(', ') : 'No skills selected.'}
+              </Text>
+            </SectionBlock>
+
+            {/* Education */}
+            <SectionBlock title="Education" onEdit={() => openEditor('education')}>
+              {content.education.length === 0 ? (
+                <Text style={styles.bodyText}>No education entries.</Text>
+              ) : (
+                content.education.map((edu, idx) => (
+                  <View key={idx} style={styles.entryBlock}>
+                    <View style={styles.entryRow}>
+                      <Text style={styles.entryTitle}>{edu.degree}</Text>
+                      {!!edu.date_range && <Text style={styles.entryDate}>{edu.date_range}</Text>}
+                    </View>
+                    {!!edu.institution && <Text style={styles.entrySub}>{edu.institution}</Text>}
+                    {!!edu.details && <Text style={styles.bodyText}>{edu.details}</Text>}
+                  </View>
+                ))
+              )}
+            </SectionBlock>
+
+            {/* Internships */}
+            <SectionBlock title="Internships" onEdit={() => openEditor('internships')}>
+              {content.internships.length === 0 ? (
+                <Text style={styles.bodyText}>No internships selected.</Text>
+              ) : (
+                content.internships.map((exp, idx) => (
+                  <View key={idx} style={styles.entryBlock}>
+                    <View style={styles.entryRow}>
+                      <Text style={styles.entryTitle}>
+                        {[exp.role, exp.organization].filter(Boolean).join(' — ')}
+                      </Text>
+                      {!!exp.date_range && <Text style={styles.entryDate}>{exp.date_range}</Text>}
+                    </View>
+                    {exp.bullets.map((bullet, bIdx) => (
+                      <Text key={bIdx} style={styles.bulletText}>
+                        {'• '}
+                        {bullet}
+                      </Text>
+                    ))}
+                  </View>
+                ))
+              )}
+            </SectionBlock>
+
+            {/* Projects */}
+            <SectionBlock title="Projects" onEdit={() => openEditor('projects')}>
+              {content.projects.length === 0 ? (
+                <Text style={styles.bodyText}>No projects selected.</Text>
+              ) : (
+                content.projects.map((proj, idx) => (
+                  <View key={idx} style={styles.entryBlock}>
+                    <View style={styles.entryRow}>
+                      <Text style={styles.entryTitle}>
+                        {[proj.name, proj.tech_stack].filter(Boolean).join(' — ')}
+                      </Text>
+                      {!!proj.date_range && <Text style={styles.entryDate}>{proj.date_range}</Text>}
+                    </View>
+                    {proj.bullets.map((bullet, bIdx) => (
+                      <Text key={bIdx} style={styles.bulletText}>
+                        {'• '}
+                        {bullet}
+                      </Text>
+                    ))}
+                  </View>
+                ))
+              )}
+            </SectionBlock>
+
+            {content.certifications_achievements.length > 0 && (
+              <View style={styles.sectionBlock}>
+                <Text style={styles.sectionTitle}>Certifications & Achievements</Text>
+                {content.certifications_achievements.map((cert, idx) => (
+                  <Text key={idx} style={styles.bulletText}>
+                    {'• '}
+                    {cert}
+                  </Text>
+                ))}
               </View>
-              {section.entries.map((entry, index) => <View key={index} style={styles.educationRow}>
-                <View style={styles.educationText}><Text style={styles.degree}>{entry.title}</Text>{!!entry.detail && <Text style={styles.institute}>{entry.detail}</Text>}</View>
-                {!!entry.date && <Text style={styles.date}>{entry.date}</Text>}
-              </View>)}
-            </View>)}
-            {!selected.length && !education.loading && !education.error && <Text style={styles.templateCaption}>No saved resume information selected.</Text>}
+            )}
           </View>
-          <Text style={[styles.templateCaption, { color: palette.muted }]}>{template} template</Text>
+
+          <View style={styles.disclaimerRow}>
+            <Text style={styles.disclaimerIcon}>{'\u26A0'}</Text>
+            <Text style={styles.disclaimerText}>
+              Review AI-generated text & dates. Tip: add metrics to project bullets.
+            </Text>
+          </View>
         </ScrollView>
       </ResumePage>
+
+      <Modal
+        transparent
+        visible={!!editingSection}
+        animationType="fade"
+        onRequestClose={() => setEditingSection(null)}>
+        <Pressable
+          style={[styles.modalScrim, { backgroundColor: palette.scrim }]}
+          onPress={() => setEditingSection(null)}>
+          <Pressable
+            onPress={() => undefined}
+            style={[styles.modalCard, { backgroundColor: palette.card }]}>
+            <Text style={[styles.modalTitle, { color: palette.ink }]}>
+              Edit {editingSection ? editingSection.charAt(0).toUpperCase() + editingSection.slice(1) : ''}
+            </Text>
+            <TextInput
+              value={draftText}
+              onChangeText={setDraftText}
+              multiline
+              textAlignVertical="top"
+              style={[styles.modalInput, { borderColor: palette.border, color: palette.ink }]}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setEditingSection(null)}
+                style={[styles.modalBtn, { borderColor: palette.border, borderWidth: 1 }]}>
+                <Text style={[styles.modalBtnText, { color: palette.muted }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                disabled={savingEdit}
+                onPress={() => void saveEditor()}
+                style={[styles.modalBtn, { backgroundColor: palette.teal }]}>
+                <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
+                  {savingEdit ? 'Saving...' : 'Save'}
+                </Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
 
-function firstParam(value: string | string[] | undefined, fallback: string) {
-  return Array.isArray(value) ? value[0] ?? fallback : value ?? fallback;
+function SectionBlock({
+  title,
+  onEdit,
+  children,
+}: {
+  title: string;
+  onEdit: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={styles.sectionBlock}>
+      <Pressable onPress={onEdit} style={styles.sectionHeaderRow}>
+        <Text style={styles.sectionTitle}>{title}</Text>
+        <Text style={styles.editPencil}>{'\u270E'}</Text>
+      </Pressable>
+      {children}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20, alignItems: 'center' },
-  footer: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 10 },
-  document: { width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 21, marginTop: 20, overflow: 'hidden', borderWidth: 1, borderColor: '#EDF2F4', shadowColor: '#0F172A', shadowOpacity: 0.08, shadowRadius: 15, shadowOffset: { width: 0, height: 5 }, elevation: 3 },
+  scroll: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 24, alignItems: 'center' },
+  footer: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 12 },
+  emptyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
+  emptyTitle: { fontSize: 18, fontWeight: '700', marginBottom: 6 },
+  emptySub: { fontSize: 13, textAlign: 'center' },
+  versionChip: {
+    maxWidth: 128,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  versionChipText: { fontSize: 11, fontWeight: '700' },
+  document: {
+    width: '100%',
+    maxWidth: 460,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 20,
+    marginTop: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  },
   modernDocument: { borderTopWidth: 4, borderTopColor: '#0D9488' },
-  professionalDocument: { borderRadius: 4, borderLeftWidth: 5, borderLeftColor: '#0D9488' },
-  cornerAccent: { position: 'absolute', width: 94, height: 94, backgroundColor: '#E6F6F2', opacity: 0.75, transform: [{ rotate: '45deg' }] },
-  cornerTop: { top: -65, right: -62 }, cornerBottom: { bottom: -75, left: -73, width: 105, height: 105, opacity: 0.5 },
-  profile: { flexDirection: 'row', alignItems: 'center', gap: 13, paddingBottom: 18, borderBottomWidth: 1, borderColor: '#E8EFF2' },
-  profileProfessional: { backgroundColor: '#F1F8F7', marginHorizontal: -21, marginTop: -21, padding: 21, marginBottom: 15 },
-  avatar: { width: 58, height: 58, borderRadius: 30, backgroundColor: '#E2F1F4', alignItems: 'center', justifyContent: 'center' }, avatarText: { color: paperColors.teal, fontWeight: '700', fontSize: 20 }, profileInfo: { flex: 1 },
-  name: { color: paperColors.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.4 }, role: { color: paperColors.muted, fontSize: 12, marginTop: 2 },
-  accentBar: { width: 37, height: 4, borderRadius: 3, backgroundColor: paperColors.teal, marginTop: 9 }, modernBar: { width: 52 },
-  resumeSection: { marginTop: 17 }, sectionHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  sectionTitle: { color: paperColors.ink, fontSize: 14, fontWeight: '800', marginBottom: 7 },
-  educationRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
-  educationText: { flex: 1 }, degree: { color: '#1E293B', fontSize: 11, fontWeight: '700', lineHeight: 16 }, institute: { color: '#64748B', fontSize: 10, lineHeight: 15, marginTop: 2 },
-  date: { color: '#64748B', fontSize: 9, textAlign: 'right' },
-  templateCaption: { color: '#94A3B8', fontSize: 11, marginTop: 10, marginBottom: 2 },
-  exportButton: { minHeight: 50, borderRadius: 14, borderWidth: 1.5, flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center' },
-  downloadIcon: { fontSize: 23, fontWeight: '700', marginTop: -4 }, exportText: { fontSize: 15, fontWeight: '700' }, pressed: { opacity: 0.7 }, disabled: { opacity: 0.65 },
+  professionalDocument: { borderLeftWidth: 4, borderLeftColor: '#0F766E' },
+  docHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#CBD5E1',
+  },
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#E2F5F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#0D9488', fontWeight: '800', fontSize: 16 },
+  headerTextWrap: { flex: 1 },
+  candidateName: { color: '#0F172A', fontSize: 19, fontWeight: '800', letterSpacing: -0.3 },
+  candidateRole: { color: '#334155', fontSize: 12, fontWeight: '600', marginTop: 2 },
+  contactLine: { color: '#475569', fontSize: 10.5, lineHeight: 15, marginTop: 4 },
+  sectionBlock: {
+    marginTop: 14,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#E2E8F0',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 5,
+  },
+  sectionTitle: {
+    color: '#0F172A',
+    fontSize: 12.5,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  editPencil: { color: '#0D9488', fontSize: 13, fontWeight: '700' },
+  bodyText: { color: '#1E293B', fontSize: 11.5, lineHeight: 16.5 },
+  entryBlock: { marginTop: 6 },
+  entryRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  entryTitle: { color: '#0F172A', fontSize: 11.5, fontWeight: '700', flex: 1 },
+  entryDate: { color: '#64748B', fontSize: 10.5 },
+  entrySub: { color: '#475569', fontSize: 11, marginTop: 1 },
+  bulletText: { color: '#1E293B', fontSize: 11, lineHeight: 16, marginTop: 2, paddingLeft: 4 },
+  disclaimerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingHorizontal: 8,
+    maxWidth: 440,
+  },
+  disclaimerIcon: { color: '#D97706', fontSize: 13 },
+  disclaimerText: { color: '#92400E', fontSize: 11.5, flex: 1, lineHeight: 16 },
+  exportRow: { flexDirection: 'row', gap: 10 },
+  docxButton: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  docxText: { fontSize: 14, fontWeight: '700' },
+  pdfButton: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 999,
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfDownloadGlyph: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  pdfText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  pressed: { opacity: 0.78 },
+  disabled: { opacity: 0.6 },
+  modalScrim: { flex: 1, justifyContent: 'center', paddingHorizontal: 20 },
+  modalCard: { borderRadius: 18, padding: 18, gap: 12 },
+  modalTitle: { fontSize: 16, fontWeight: '700' },
+  modalInput: {
+    minHeight: 140,
+    maxHeight: 260,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
+  modalBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10 },
+  modalBtnText: { fontSize: 13, fontWeight: '700' },
 });
