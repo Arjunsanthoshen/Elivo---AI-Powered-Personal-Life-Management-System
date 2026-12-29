@@ -8,6 +8,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from docx import Document as DocxDocument
+from docx.enum.text import WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Inches, Pt, RGBColor
@@ -15,11 +16,18 @@ from fastapi import HTTPException, status
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from PIL import Image as PILImage
+from PIL import ImageDraw
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import (
+    Flowable,
+    Frame,
     HRFlowable,
     Image as RLImage,
     Paragraph,
@@ -435,6 +443,570 @@ def _append_pdf_section(
             story.append(_p(f"\u2022 {cert}", bullet_style))
 
 
+def _clean_link(url: str) -> str:
+    cleaned = (url or "").strip()
+    for prefix in ("https://", "http://"):
+        if cleaned.lower().startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+    if cleaned.lower().startswith("www."):
+        cleaned = cleaned[4:]
+    return cleaned.rstrip("/")
+
+
+def _spaced_label(text: str) -> str:
+    return " ".join(list(text.upper()))
+
+
+def _make_circular_photo_png(photo_bytes: bytes, size_px: int = 320) -> bytes | None:
+    try:
+        with PILImage.open(io.BytesIO(photo_bytes)) as img:
+            img = img.convert("RGBA")
+            w, h = img.size
+            side = min(w, h)
+            left = (w - side) // 2
+            top = (h - side) // 2
+            cropped = img.crop((left, top, left + side, top + side)).resize(
+                (size_px, size_px), PILImage.Resampling.LANCZOS
+            )
+            mask = PILImage.new("L", (size_px, size_px), 0)
+            draw = ImageDraw.Draw(mask)
+            draw.ellipse((0, 0, size_px - 1, size_px - 1), fill=255)
+            out = PILImage.new("RGBA", (size_px, size_px), (0, 0, 0, 0))
+            out.paste(cropped, (0, 0), mask=mask)
+            buf = io.BytesIO()
+            out.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
+def _draw_vector_icon(c: rl_canvas.Canvas, kind: str, cx: float, cy: float, size: float, color: colors.Color) -> None:
+    c.saveState()
+    c.setStrokeColor(color)
+    c.setFillColor(color)
+    c.setLineWidth(1.1)
+    r = size * 0.5
+    if kind == "phone":
+        c.roundRect(cx - r * 0.45, cy - r * 0.72, r * 0.9, r * 1.44, r * 0.2, stroke=1, fill=0)
+        c.line(cx - r * 0.18, cy - r * 0.48, cx + r * 0.18, cy - r * 0.48)
+    elif kind == "email":
+        c.rect(cx - r * 0.75, cy - r * 0.5, r * 1.5, r * 1.0, stroke=1, fill=0)
+        c.line(cx - r * 0.75, cy + r * 0.5, cx, cy - r * 0.05)
+        c.line(cx + r * 0.75, cy + r * 0.5, cx, cy - r * 0.05)
+    elif kind == "location":
+        c.circle(cx, cy + r * 0.18, r * 0.42, stroke=1, fill=0)
+        c.circle(cx, cy + r * 0.18, r * 0.15, stroke=0, fill=1)
+        c.line(cx - r * 0.32, cy - r * 0.08, cx, cy - r * 0.72)
+        c.line(cx + r * 0.32, cy - r * 0.08, cx, cy - r * 0.72)
+    elif kind == "link":
+        c.circle(cx, cy, r * 0.68, stroke=1, fill=0)
+        c.line(cx - r * 0.68, cy, cx + r * 0.68, cy)
+        c.ellipse(cx - r * 0.32, cy - r * 0.68, cx + r * 0.32, cy + r * 0.68, stroke=1, fill=0)
+    elif kind == "person":
+        c.circle(cx, cy + r * 0.28, r * 0.28, stroke=0, fill=1)
+        c.wedge(cx - r * 0.52, cy - r * 0.68, cx + r * 0.52, cy + r * 0.12, 0, 180, stroke=0, fill=1)
+    elif kind == "briefcase":
+        c.rect(cx - r * 0.55, cy - r * 0.42, r * 1.1, r * 0.72, stroke=0, fill=1)
+        c.rect(cx - r * 0.25, cy + r * 0.3, r * 0.5, r * 0.22, stroke=1, fill=0)
+    elif kind == "projects":
+        c.rect(cx - r * 0.52, cy - r * 0.48, r * 1.04, r * 0.96, stroke=1, fill=0)
+        c.line(cx - r * 0.52, cy + r * 0.15, cx + r * 0.52, cy + r * 0.15)
+    elif kind == "education":
+        p = c.beginPath()
+        p.moveTo(cx, cy + r * 0.55)
+        p.lineTo(cx + r * 0.68, cy + r * 0.12)
+        p.lineTo(cx, cy - r * 0.25)
+        p.lineTo(cx - r * 0.68, cy + r * 0.12)
+        p.close()
+        c.drawPath(p, stroke=0, fill=1)
+        c.line(cx + r * 0.55, cy + r * 0.08, cx + r * 0.55, cy - r * 0.45)
+    c.restoreState()
+
+
+class _SidebarContactRow(Flowable):
+    def __init__(self, icon_kind: str, text: str, style: ParagraphStyle, width: float) -> None:
+        super().__init__()
+        self.icon_kind = icon_kind
+        self.para = _p(text, style)
+        self.avail_w = width
+        self.icon_col = 18.0
+        _, self.para_h = self.para.wrap(width - self.icon_col, 500)
+        self.width = width
+        self.height = max(14.0, self.para_h)
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        _, self.para_h = self.para.wrap(availWidth - self.icon_col, availHeight)
+        self.width = availWidth
+        self.height = max(14.0, self.para_h)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        _draw_vector_icon(
+            self.canv,
+            self.icon_kind,
+            7.0,
+            self.height - 7.0,
+            9.5,
+            colors.HexColor("#2F3B4A"),
+        )
+        self.para.drawOn(self.canv, self.icon_col, self.height - self.para_h)
+
+
+class _TimelineHeadingFlowable(Flowable):
+    def __init__(self, title: str, icon_kind: str, width: float, heading_style: ParagraphStyle) -> None:
+        super().__init__()
+        self.title = title
+        self.icon_kind = icon_kind
+        self.width = width
+        self.gutter_w = 26.0
+        self.para = _p(_spaced_label(title), heading_style)
+        _, self.para_h = self.para.wrap(width - self.gutter_w, 100)
+        self.height = max(22.0, self.para_h + 7.0)
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = availWidth
+        _, self.para_h = self.para.wrap(availWidth - self.gutter_w, availHeight)
+        self.height = max(22.0, self.para_h + 7.0)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        cx = 9.0
+        cy = self.height - 9.0
+        c.saveState()
+        c.setFillColor(colors.HexColor("#2F3B4A"))
+        c.circle(cx, cy, 9.0, stroke=0, fill=1)
+        _draw_vector_icon(c, self.icon_kind, cx, cy, 9.5, colors.white)
+        # Timeline stem down from bottom of badge
+        c.setStrokeColor(colors.HexColor("#6C7A89"))
+        c.setLineWidth(0.75)
+        c.line(cx, cy - 9.0, cx, 0)
+        # Heading text + full-width rule
+        self.para.drawOn(c, self.gutter_w, self.height - self.para_h - 1.0)
+        c.setStrokeColor(colors.HexColor("#6C7A89"))
+        c.setLineWidth(0.75)
+        c.line(self.gutter_w, self.height - self.para_h - 5.0, self.width, self.height - self.para_h - 5.0)
+        c.restoreState()
+
+
+class _TimelineEntryFlowable(Flowable):
+    def __init__(
+        self,
+        inner_flowables: list[Flowable],
+        width: float,
+        *,
+        draw_node: bool = True,
+        draw_line_below: bool = True,
+        bottom_pad: float = 12.0,
+    ) -> None:
+        super().__init__()
+        self.inner = inner_flowables
+        self.width = width
+        self.gutter_w = 26.0
+        self.draw_node = draw_node
+        self.draw_line_below = draw_line_below
+        self.bottom_pad = bottom_pad
+        self._measure(width)
+
+    def _measure(self, width: float) -> None:
+        content_w = max(60.0, width - self.gutter_w)
+        total_h = 0.0
+        self._heights: list[float] = []
+        for f in self.inner:
+            _, h = f.wrap(content_w, 1000)
+            self._heights.append(h)
+            total_h += h
+        self.content_h = total_h
+        self.height = total_h + self.bottom_pad
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = availWidth
+        self._measure(availWidth)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        cx = 9.0
+        node_y = self.height - 6.5
+        c.saveState()
+        c.setStrokeColor(colors.HexColor("#6C7A89"))
+        c.setLineWidth(0.75)
+        if self.draw_line_below:
+            c.line(cx, self.height, cx, 0)
+        else:
+            c.line(cx, self.height, cx, node_y)
+
+        if self.draw_node:
+            c.setFillColor(colors.white)
+            c.setStrokeColor(colors.HexColor("#2F3B4A"))
+            c.setLineWidth(1.0)
+            c.circle(cx, node_y, 2.7, stroke=1, fill=1)
+        c.restoreState()
+
+        y = self.height
+        for f, h in zip(self.inner, self._heights):
+            y -= h
+            f.drawOn(c, self.gutter_w, y)
+
+
+def _render_professional_pdf(
+    content: ResumeContent,
+    *,
+    include_photo: bool,
+    photo_bytes: bytes | None,
+    ordered: list[ResumeSectionKey],
+    target_role: str,
+) -> bytes:
+    buf = io.BytesIO()
+    page_w, page_h = A4  # 595.27 x 841.89 pt
+    sidebar_w = round(page_w * 0.32, 2)  # ~190.49 pt
+    main_x = sidebar_w
+    main_w = page_w - sidebar_w
+    banner_h = 136.0
+    banner_color = colors.HexColor("#2F3B4A")
+    sidebar_color = colors.HexColor("#EAECEE")
+    ink = colors.HexColor("#0F172A")
+    body_ink = colors.HexColor("#1E293B")
+    muted = colors.HexColor("#475569")
+    rule_color = colors.HexColor("#6C7A89")
+
+    c = rl_canvas.Canvas(buf, pagesize=A4)
+    c.setTitle(content.contact.full_name or "Elivo Resume")
+
+    circular_png = _make_circular_photo_png(photo_bytes) if (include_photo and photo_bytes) else None
+    has_photo = circular_png is not None
+
+    def draw_page_chrome(is_first_page: bool) -> None:
+        c.saveState()
+        # Full-height left sidebar background
+        c.setFillColor(sidebar_color)
+        c.rect(0, 0, sidebar_w, page_h, stroke=0, fill=1)
+        if is_first_page:
+            # Full-width top dark slate banner
+            c.setFillColor(banner_color)
+            c.rect(0, page_h - banner_h, page_w, banner_h, stroke=0, fill=1)
+
+            name_x = main_x + 26.0 if has_photo else 32.0
+            max_name_w = page_w - name_x - 28.0
+            name_text = (content.contact.full_name or "CANDIDATE NAME").upper()
+            name_style = ParagraphStyle(
+                "BannerName",
+                fontName="Helvetica-Bold",
+                fontSize=23,
+                leading=27,
+                textColor=colors.white,
+            )
+            name_p = _p(name_text, name_style)
+            _, name_h = name_p.wrap(max_name_w, 80)
+
+            role_text = target_role.strip().upper()
+            role_h = 14.0 if role_text else 0.0
+
+            total_header_h = name_h + (role_h + 6.0 if role_text else 0.0)
+            name_y = page_h - (banner_h - total_header_h) / 2.0 - name_h
+            name_p.drawOn(c, name_x, name_y)
+            if role_text:
+                role_y = name_y - 16.0
+                text_obj = c.beginText(name_x, role_y)
+                text_obj.setFont("Helvetica", 11)
+                text_obj.setFillColor(colors.HexColor("#DCE4EC"))
+                text_obj.setCharSpace(1.6)
+                text_obj.setWordSpace(3.5)
+                text_obj.textLine(role_text)
+                text_obj.setCharSpace(0)
+                text_obj.setWordSpace(0)
+                c.drawText(text_obj)
+
+            if circular_png is not None:
+                photo_d = 104.0
+                photo_cx = sidebar_w / 2.0
+                photo_cy = page_h - banner_h + 14.0
+                c.setFillColor(colors.white)
+                c.circle(photo_cx, photo_cy, photo_d / 2.0 + 4.0, stroke=0, fill=1)
+                c.drawImage(
+                    ImageReader(io.BytesIO(circular_png)),
+                    photo_cx - photo_d / 2.0,
+                    photo_cy - photo_d / 2.0,
+                    width=photo_d,
+                    height=photo_d,
+                    mask="auto",
+                )
+        c.restoreState()
+
+    styles = getSampleStyleSheet()
+    side_heading = ParagraphStyle(
+        "ProSideHead",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=10.5,
+        leading=13,
+        textColor=banner_color,
+        spaceBefore=0,
+        spaceAfter=4,
+    )
+    side_body = ParagraphStyle(
+        "ProSideBody",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8.8,
+        leading=12.5,
+        textColor=colors.HexColor("#2C3A47"),
+        spaceAfter=3,
+    )
+    side_bullet = ParagraphStyle(
+        "ProSideBullet",
+        parent=side_body,
+        fontSize=9.0,
+        leading=14.0,
+        leftIndent=10,
+        firstLineIndent=-8,
+        spaceAfter=3,
+    )
+
+    main_heading = ParagraphStyle(
+        "ProMainHead",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=11,
+        leading=14,
+        textColor=banner_color,
+    )
+    main_title = ParagraphStyle(
+        "ProMainTitle",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        leading=13.5,
+        textColor=ink,
+    )
+    main_date = ParagraphStyle(
+        "ProMainDate",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8.8,
+        leading=13.5,
+        alignment=TA_RIGHT,
+        textColor=muted,
+    )
+    main_sub = ParagraphStyle(
+        "ProMainSub",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9.5,
+        leading=13.5,
+        textColor=colors.HexColor("#334155"),
+        spaceBefore=1,
+        spaceAfter=4,
+    )
+    main_body = ParagraphStyle(
+        "ProMainBody",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9.5,
+        leading=14.2,
+        textColor=body_ink,
+        spaceAfter=4,
+    )
+    main_bullet = ParagraphStyle(
+        "ProMainBullet",
+        parent=main_body,
+        leftIndent=11,
+        firstLineIndent=-8,
+        spaceAfter=4,
+    )
+
+    side_pad_x = 22.0
+    side_inner_w = sidebar_w - side_pad_x * 2
+    side_flow: list[Flowable] = []
+
+    contact = content.contact
+    contact_items: list[tuple[str, str]] = []
+    if contact.phone.strip():
+        contact_items.append(("phone", contact.phone.strip()))
+    if contact.email.strip():
+        contact_items.append(("email", contact.email.strip()))
+    if contact.location.strip():
+        contact_items.append(("location", contact.location.strip()))
+    if contact.linkedin_url.strip():
+        contact_items.append(("link", _clean_link(contact.linkedin_url)))
+    if contact.github_url.strip():
+        contact_items.append(("link", _clean_link(contact.github_url)))
+
+    if contact_items:
+        side_flow.append(_p(_spaced_label("CONTACT"), side_heading))
+        side_flow.append(HRFlowable(width="100%", thickness=0.75, color=rule_color, spaceBefore=0, spaceAfter=9))
+        for icon_kind, val in contact_items:
+            side_flow.append(_SidebarContactRow(icon_kind, val, side_body, side_inner_w))
+            side_flow.append(Spacer(1, 7))
+        side_flow.append(Spacer(1, 12))
+
+    for key in ordered:
+        if key == "skills" and content.skills:
+            side_flow.append(_p(_spaced_label("SKILLS"), side_heading))
+            side_flow.append(HRFlowable(width="100%", thickness=0.75, color=rule_color, spaceBefore=0, spaceAfter=8))
+            for skill in content.skills:
+                side_flow.append(_p(f"\u2022  {skill}", side_bullet))
+            side_flow.append(Spacer(1, 16))
+        elif key == "certifications_achievements" and content.certifications_achievements:
+            side_flow.append(_p(_spaced_label("CERTIFICATIONS"), side_heading))
+            side_flow.append(HRFlowable(width="100%", thickness=0.75, color=rule_color, spaceBefore=0, spaceAfter=8))
+            for cert in content.certifications_achievements:
+                side_flow.append(_p(f"\u2022  {cert}", side_bullet))
+                side_flow.append(Spacer(1, 2))
+            side_flow.append(Spacer(1, 14))
+
+    main_pad_l = 26.0
+    main_pad_r = 28.0
+    main_inner_w = main_w - main_pad_l - main_pad_r
+    entry_content_w = main_inner_w - 26.0
+    main_flow: list[Flowable] = []
+
+    def make_header_row(left_text: str, right_text: str) -> Table:
+        date_w = 104.0 if right_text else 0.0
+        title_w = entry_content_w - date_w
+        row_cells = [[_p(left_text, main_title), _p(right_text, main_date)]] if right_text else [[_p(left_text, main_title)]]
+        col_widths = [title_w, date_w] if right_text else [entry_content_w]
+        tbl = Table(row_cells, colWidths=col_widths)
+        tbl.setStyle(
+            TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ]
+            )
+        )
+        return tbl
+
+    if content.summary.strip():
+        main_flow.append(_TimelineHeadingFlowable("SUMMARY", "person", main_inner_w, main_heading))
+        main_flow.append(
+            _TimelineEntryFlowable(
+                [_p(content.summary.strip(), main_body)],
+                main_inner_w,
+                draw_node=True,
+                draw_line_below=False,
+                bottom_pad=18.0,
+            )
+        )
+
+    for key in ordered:
+        if key == "internships" and content.internships:
+            main_flow.append(_TimelineHeadingFlowable("INTERNSHIPS", "briefcase", main_inner_w, main_heading))
+            for idx, exp in enumerate(content.internships):
+                is_last = idx == len(content.internships) - 1
+                inner: list[Flowable] = [
+                    make_header_row(
+                        exp.organization or exp.role,
+                        format_human_date_range(exp.date_range),
+                    )
+                ]
+                if exp.organization and exp.role:
+                    inner.append(_p(exp.role, main_sub))
+                for b in exp.bullets:
+                    inner.append(_p(f"\u2022  {b}", main_bullet))
+                main_flow.append(
+                    _TimelineEntryFlowable(
+                        inner,
+                        main_inner_w,
+                        draw_node=True,
+                        draw_line_below=not is_last,
+                        bottom_pad=18.0 if is_last else 12.0,
+                    )
+                )
+        elif key == "projects" and content.projects:
+            main_flow.append(_TimelineHeadingFlowable("PROJECTS", "projects", main_inner_w, main_heading))
+            for idx, proj in enumerate(content.projects):
+                is_last = idx == len(content.projects) - 1
+                inner = [
+                    make_header_row(
+                        proj.name,
+                        format_human_date_range(proj.date_range),
+                    )
+                ]
+                if proj.tech_stack:
+                    inner.append(_p(proj.tech_stack, main_sub))
+                for b in proj.bullets:
+                    inner.append(_p(f"\u2022  {b}", main_bullet))
+                main_flow.append(
+                    _TimelineEntryFlowable(
+                        inner,
+                        main_inner_w,
+                        draw_node=True,
+                        draw_line_below=not is_last,
+                        bottom_pad=18.0 if is_last else 12.0,
+                    )
+                )
+        elif key == "education" and content.education:
+            main_flow.append(_TimelineHeadingFlowable("EDUCATION", "education", main_inner_w, main_heading))
+            for idx, edu in enumerate(content.education):
+                is_last = idx == len(content.education) - 1
+                inner = [
+                    make_header_row(
+                        edu.degree,
+                        format_human_date_range(edu.date_range),
+                    )
+                ]
+                if edu.institution:
+                    inner.append(_p(edu.institution, main_sub))
+                if edu.details:
+                    inner.append(_p(edu.details, main_body))
+                main_flow.append(
+                    _TimelineEntryFlowable(
+                        inner,
+                        main_inner_w,
+                        draw_node=True,
+                        draw_line_below=not is_last,
+                        bottom_pad=18.0 if is_last else 12.0,
+                    )
+                )
+
+    page_num = 1
+    while side_flow or main_flow:
+        draw_page_chrome(is_first_page=(page_num == 1))
+        if page_num == 1:
+            side_top_h = page_h - banner_h - (58.0 if has_photo else 24.0)
+            main_top_h = page_h - banner_h - 24.0
+        else:
+            side_top_h = page_h - 24.0
+            main_top_h = page_h - 24.0
+
+        if side_flow:
+            s_frame = Frame(
+                0,
+                22.0,
+                sidebar_w,
+                max(60.0, side_top_h - 22.0),
+                leftPadding=side_pad_x,
+                rightPadding=side_pad_x,
+                topPadding=0,
+                bottomPadding=0,
+            )
+            s_frame.addFromList(side_flow, c)
+
+        if main_flow:
+            m_frame = Frame(
+                main_x,
+                22.0,
+                main_w,
+                max(60.0, main_top_h - 22.0),
+                leftPadding=main_pad_l,
+                rightPadding=main_pad_r,
+                topPadding=0,
+                bottomPadding=0,
+            )
+            m_frame.addFromList(main_flow, c)
+
+        if side_flow or main_flow:
+            c.showPage()
+            page_num += 1
+
+    c.save()
+    return buf.getvalue()
+
+
 def render_resume_pdf(
     content: ResumeContent,
     *,
@@ -450,187 +1022,13 @@ def render_resume_pdf(
     ordered = _ordered_sections(section_order)
 
     if template_id == "professional":
-        doc = SimpleDocTemplate(
-            buf,
-            pagesize=A4,
-            leftMargin=12 * mm,
-            rightMargin=12 * mm,
-            topMargin=12 * mm,
-            bottomMargin=12 * mm,
-            title=content.contact.full_name or "Elivo Resume",
+        return _render_professional_pdf(
+            content,
+            include_photo=include_photo,
+            photo_bytes=photo_bytes,
+            ordered=ordered,
+            target_role=target_role,
         )
-        sidebar_bg = colors.HexColor("#0F3D3E")
-        sidebar_rule = colors.HexColor("#2DD4BF")
-        main_accent = colors.HexColor("#0F766E")
-        ink = colors.HexColor("#0F172A")
-        muted = colors.HexColor("#475569")
-        divider = colors.HexColor("#CBD5E1")
-
-        side_heading = ParagraphStyle(
-            "SideHeading",
-            parent=styles["Heading2"],
-            fontName="Helvetica-Bold",
-            fontSize=9.5,
-            leading=12,
-            textColor=colors.HexColor("#99F6E4"),
-            spaceBefore=8,
-            spaceAfter=2,
-        )
-        side_item_title = ParagraphStyle(
-            "SideItemTitle",
-            parent=styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=8.8,
-            leading=11.5,
-            textColor=colors.white,
-            spaceAfter=1,
-        )
-        side_body = ParagraphStyle(
-            "SideBody",
-            parent=styles["Normal"],
-            fontName="Helvetica",
-            fontSize=8.5,
-            leading=11.5,
-            textColor=colors.HexColor("#E2E8F0"),
-            spaceAfter=3,
-        )
-        side_bullet = ParagraphStyle(
-            "SideBullet",
-            parent=side_body,
-            leftIndent=8,
-            spaceAfter=2,
-        )
-
-        main_name = ParagraphStyle(
-            "ProName",
-            parent=styles["Title"],
-            fontName="Helvetica-Bold",
-            fontSize=19,
-            leading=23,
-            alignment=0,
-            textColor=ink,
-            spaceAfter=2,
-        )
-        main_role = ParagraphStyle(
-            "ProRole",
-            parent=styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=10.5,
-            leading=13,
-            textColor=main_accent,
-            spaceAfter=8,
-        )
-        main_heading = ParagraphStyle(
-            "ProHeading",
-            parent=styles["Heading2"],
-            fontName="Helvetica-Bold",
-            fontSize=10.5,
-            leading=13,
-            textColor=main_accent,
-            spaceBefore=8,
-            spaceAfter=2,
-        )
-        main_item_title = ParagraphStyle(
-            "ProItemTitle",
-            parent=styles["Normal"],
-            fontName="Helvetica-Bold",
-            fontSize=9.8,
-            leading=13,
-            textColor=ink,
-            spaceAfter=1,
-        )
-        main_body = ParagraphStyle(
-            "ProBody",
-            parent=styles["Normal"],
-            fontName="Helvetica",
-            fontSize=9.2,
-            leading=12.8,
-            textColor=ink,
-            spaceAfter=3,
-        )
-        main_bullet = ParagraphStyle(
-            "ProBullet",
-            parent=main_body,
-            leftIndent=10,
-            spaceAfter=2,
-        )
-
-        left_flow: list[Any] = []
-        if include_photo and photo_bytes:
-            try:
-                left_flow.append(RLImage(io.BytesIO(photo_bytes), width=24 * mm, height=24 * mm))
-                left_flow.append(Spacer(1, 6))
-            except Exception:
-                pass
-
-        c = content.contact
-        contact_lines = [p.strip() for p in (c.email, c.phone, c.location, c.linkedin_url, c.github_url) if p and p.strip()]
-        if contact_lines:
-            left_flow.append(_p("CONTACT", side_heading))
-            left_flow.append(HRFlowable(width="100%", thickness=0.6, color=sidebar_rule, spaceBefore=1, spaceAfter=4))
-            for line in contact_lines:
-                left_flow.append(_p(line, side_body))
-
-        sidebar_keys: set[ResumeSectionKey] = {"skills", "education", "certifications_achievements"}
-        for key in ordered:
-            if key in sidebar_keys:
-                _append_pdf_section(
-                    left_flow,
-                    key,
-                    content,
-                    heading_style=side_heading,
-                    item_title_style=side_item_title,
-                    body_style=side_body,
-                    bullet_style=side_bullet,
-                    divider_color=sidebar_rule,
-                    divider_thickness=0.6,
-                )
-
-        right_flow: list[Any] = [_p(content.contact.full_name or "Candidate Name", main_name)]
-        if target_role.strip():
-            right_flow.append(_p(target_role.strip(), main_role))
-
-        if content.summary.strip():
-            right_flow.append(_p("SUMMARY", main_heading))
-            right_flow.append(HRFlowable(width="100%", thickness=0.85, color=main_accent, spaceBefore=1, spaceAfter=4))
-            right_flow.append(_p(content.summary.strip(), main_body))
-
-        main_keys: set[ResumeSectionKey] = {"internships", "projects"}
-        for key in ordered:
-            if key in main_keys:
-                _append_pdf_section(
-                    right_flow,
-                    key,
-                    content,
-                    heading_style=main_heading,
-                    item_title_style=main_item_title,
-                    body_style=main_body,
-                    bullet_style=main_bullet,
-                    divider_color=divider,
-                    divider_thickness=0.75,
-                )
-
-        layout_table = Table(
-            [[left_flow, right_flow]],
-            colWidths=[60 * mm, 126 * mm],
-        )
-        layout_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (0, -1), sidebar_bg),
-                    ("BACKGROUND", (1, 0), (1, -1), colors.white),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("LEFTPADDING", (0, 0), (0, -1), 10),
-                    ("RIGHTPADDING", (0, 0), (0, -1), 10),
-                    ("TOPPADDING", (0, 0), (-1, -1), 12),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
-                    ("LEFTPADDING", (1, 0), (1, -1), 14),
-                    ("RIGHTPADDING", (1, 0), (1, -1), 6),
-                ]
-            )
-        )
-        doc.build([layout_table])
-        return buf.getvalue()
 
     # Single-column templates: ats_safe vs modern
     doc = SimpleDocTemplate(
@@ -913,89 +1311,181 @@ def render_resume_docx(
     muted = RGBColor(0x47, 0x55, 0x69)
 
     if template_id == "professional":
+        # Top dark slate banner
+        banner = doc.add_table(rows=1, cols=1)
+        b_cell = banner.rows[0].cells[0]
+        b_cell.width = Inches(6.9)
+        _shade_docx_cell(b_cell, "2F3B4A")
+        _set_docx_cell_margins(b_cell, 180, 180, 220, 220)
+        p_name = b_cell.paragraphs[0]
+        r_name = p_name.add_run((content.contact.full_name or "Candidate Name").upper())
+        r_name.bold = True
+        r_name.font.size = Pt(20)
+        r_name.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        if target_role.strip():
+            p_role = b_cell.add_paragraph()
+            r_role = p_role.add_run(target_role.strip().upper())
+            r_role.font.size = Pt(10.5)
+            r_role.font.color.rgb = RGBColor(0xDC, 0xE4, 0xEC)
+
         table = doc.add_table(rows=1, cols=2)
         table.autofit = False
         left_cell, right_cell = table.rows[0].cells
         left_cell.width = Inches(2.2)
-        right_cell.width = Inches(4.5)
-        _shade_docx_cell(left_cell, "0F3D3E")
-        _set_docx_cell_margins(left_cell, 160, 160, 160, 160)
-        _set_docx_cell_margins(right_cell, 160, 160, 200, 120)
+        right_cell.width = Inches(4.7)
+        _shade_docx_cell(left_cell, "EAECEE")
+        _set_docx_cell_margins(left_cell, 180, 180, 180, 160)
+        _set_docx_cell_margins(right_cell, 180, 180, 220, 140)
 
-        # Clear default empty paragraphs in cells
         left_cell.paragraphs[0].text = ""
         right_cell.paragraphs[0].text = ""
 
         if include_photo and photo_bytes:
             try:
                 p_img = left_cell.paragraphs[0]
-                p_img.add_run().add_picture(io.BytesIO(photo_bytes), width=Inches(0.95))
+                p_img.add_run().add_picture(io.BytesIO(photo_bytes), width=Inches(1.0))
             except Exception:
                 pass
 
         c = content.contact
-        contact_lines = [p.strip() for p in (c.email, c.phone, c.location, c.linkedin_url, c.github_url) if p and p.strip()]
+        contact_lines = [
+            p.strip()
+            for p in (
+                c.phone,
+                c.email,
+                c.location,
+                _clean_link(c.linkedin_url),
+                _clean_link(c.github_url),
+            )
+            if p and p.strip()
+        ]
         if contact_lines:
             p_ch = left_cell.add_paragraph()
-            r_ch = p_ch.add_run("CONTACT")
+            r_ch = p_ch.add_run("C O N T A C T")
             r_ch.bold = True
             r_ch.font.size = Pt(10)
-            r_ch.font.color.rgb = RGBColor(0x99, 0xF6, 0xE4)
-            _set_docx_bottom_border(p_ch, "2DD4BF")
+            r_ch.font.color.rgb = RGBColor(0x2F, 0x3B, 0x4A)
+            _set_docx_bottom_border(p_ch, "6C7A89")
             for line in contact_lines:
                 p_c = left_cell.add_paragraph()
+                p_c.paragraph_format.space_after = Pt(4)
                 r_c = p_c.add_run(line)
                 r_c.font.size = Pt(9)
-                r_c.font.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
+                r_c.font.color.rgb = RGBColor(0x2C, 0x3A, 0x47)
 
         for key in ordered:
-            if key in ("skills", "education", "certifications_achievements"):
+            if key == "skills" and content.skills:
+                p_sh = left_cell.add_paragraph()
+                p_sh.paragraph_format.space_before = Pt(10)
+                r_sh = p_sh.add_run("S K I L L S")
+                r_sh.bold = True
+                r_sh.font.size = Pt(10)
+                r_sh.font.color.rgb = RGBColor(0x2F, 0x3B, 0x4A)
+                _set_docx_bottom_border(p_sh, "6C7A89")
+                for skill in content.skills:
+                    p_sk = left_cell.add_paragraph()
+                    p_sk.paragraph_format.space_after = Pt(3)
+                    r_sk = p_sk.add_run(f"\u2022  {skill}")
+                    r_sk.font.size = Pt(9)
+                    r_sk.font.color.rgb = RGBColor(0x2C, 0x3A, 0x47)
+            elif key == "certifications_achievements" and content.certifications_achievements:
                 _append_docx_section(
                     left_cell,
                     key,
                     content,
-                    heading_color=RGBColor(0x99, 0xF6, 0xE4),
-                    border_hex="2DD4BF",
-                    text_color=RGBColor(0xFF, 0xFF, 0xFF),
+                    heading_color=RGBColor(0x2F, 0x3B, 0x4A),
+                    border_hex="6C7A89",
+                    text_color=RGBColor(0x2C, 0x3A, 0x47),
                     bullet_style_name=None,
                 )
 
-        p_name = right_cell.paragraphs[0]
-        r_name = p_name.add_run(content.contact.full_name or "Candidate Name")
-        r_name.bold = True
-        r_name.font.size = Pt(18)
-        r_name.font.color.rgb = ink
+        def add_pro_main_heading(label: str, first: bool = False) -> None:
+            p_h = right_cell.paragraphs[0] if first else right_cell.add_paragraph()
+            if not first:
+                p_h.paragraph_format.space_before = Pt(12)
+            r_h = p_h.add_run(_spaced_label(label))
+            r_h.bold = True
+            r_h.font.size = Pt(10.5)
+            r_h.font.color.rgb = RGBColor(0x2F, 0x3B, 0x4A)
+            _set_docx_bottom_border(p_h, "6C7A89")
 
-        if target_role.strip():
-            p_role = right_cell.add_paragraph()
-            r_role = p_role.add_run(target_role.strip())
-            r_role.bold = True
-            r_role.font.size = Pt(10.5)
-            r_role.font.color.rgb = RGBColor(0x0F, 0x76, 0x6E)
+        def add_pro_entry_row(left_text: str, right_text: str) -> None:
+            p_e = right_cell.add_paragraph()
+            p_e.paragraph_format.space_before = Pt(6)
+            p_e.paragraph_format.space_after = Pt(2)
+            p_e.paragraph_format.tab_stops.add_tab_stop(Inches(4.3), WD_TAB_ALIGNMENT.RIGHT)
+            r_l = p_e.add_run(left_text)
+            r_l.bold = True
+            r_l.font.size = Pt(10)
+            r_l.font.color.rgb = ink
+            if right_text:
+                r_r = p_e.add_run(f"\t{right_text}")
+                r_r.font.size = Pt(9)
+                r_r.font.color.rgb = muted
 
+        first_section = True
         if content.summary.strip():
-            p_sum_h = right_cell.add_paragraph()
-            r_sum_h = p_sum_h.add_run("SUMMARY")
-            r_sum_h.bold = True
-            r_sum_h.font.size = Pt(10.5)
-            r_sum_h.font.color.rgb = RGBColor(0x0F, 0x76, 0x6E)
-            _set_docx_bottom_border(p_sum_h, "0D9488")
+            add_pro_main_heading("SUMMARY", first=first_section)
+            first_section = False
             p_sum = right_cell.add_paragraph()
+            p_sum.paragraph_format.line_spacing = 1.25
             r_sum = p_sum.add_run(content.summary.strip())
             r_sum.font.size = Pt(9.5)
             r_sum.font.color.rgb = ink
 
         for key in ordered:
-            if key in ("internships", "projects"):
-                _append_docx_section(
-                    right_cell,
-                    key,
-                    content,
-                    heading_color=RGBColor(0x0F, 0x76, 0x6E),
-                    border_hex="CBD5E1",
-                    text_color=ink,
-                    bullet_style_name=None,
-                )
+            if key == "internships" and content.internships:
+                add_pro_main_heading("INTERNSHIPS", first=first_section)
+                first_section = False
+                for exp in content.internships:
+                    add_pro_entry_row(exp.organization or exp.role, format_human_date_range(exp.date_range))
+                    if exp.organization and exp.role:
+                        p_sub = right_cell.add_paragraph()
+                        p_sub.paragraph_format.space_after = Pt(2)
+                        r_sub = p_sub.add_run(exp.role)
+                        r_sub.font.size = Pt(9.5)
+                        r_sub.font.color.rgb = muted
+                    for b in exp.bullets:
+                        p_b = right_cell.add_paragraph()
+                        p_b.paragraph_format.space_after = Pt(3)
+                        p_b.paragraph_format.left_indent = Inches(0.15)
+                        r_b = p_b.add_run(f"\u2022  {b}")
+                        r_b.font.size = Pt(9.5)
+                        r_b.font.color.rgb = ink
+            elif key == "projects" and content.projects:
+                add_pro_main_heading("PROJECTS", first=first_section)
+                first_section = False
+                for proj in content.projects:
+                    add_pro_entry_row(proj.name, format_human_date_range(proj.date_range))
+                    if proj.tech_stack:
+                        p_sub = right_cell.add_paragraph()
+                        p_sub.paragraph_format.space_after = Pt(2)
+                        r_sub = p_sub.add_run(proj.tech_stack)
+                        r_sub.font.size = Pt(9.5)
+                        r_sub.font.color.rgb = muted
+                    for b in proj.bullets:
+                        p_b = right_cell.add_paragraph()
+                        p_b.paragraph_format.space_after = Pt(3)
+                        p_b.paragraph_format.left_indent = Inches(0.15)
+                        r_b = p_b.add_run(f"\u2022  {b}")
+                        r_b.font.size = Pt(9.5)
+                        r_b.font.color.rgb = ink
+            elif key == "education" and content.education:
+                add_pro_main_heading("EDUCATION", first=first_section)
+                first_section = False
+                for edu in content.education:
+                    add_pro_entry_row(edu.degree, format_human_date_range(edu.date_range))
+                    if edu.institution:
+                        p_sub = right_cell.add_paragraph()
+                        p_sub.paragraph_format.space_after = Pt(2)
+                        r_sub = p_sub.add_run(edu.institution)
+                        r_sub.font.size = Pt(9.5)
+                        r_sub.font.color.rgb = muted
+                    if edu.details:
+                        p_d = right_cell.add_paragraph()
+                        r_d = p_d.add_run(edu.details)
+                        r_d.font.size = Pt(9.5)
+                        r_d.font.color.rgb = ink
 
         buf = io.BytesIO()
         doc.save(buf)
