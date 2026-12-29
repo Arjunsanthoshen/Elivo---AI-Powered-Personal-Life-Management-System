@@ -1,4 +1,9 @@
 import { File, Paths } from 'expo-file-system';
+import {
+  EncodingType,
+  StorageAccessFramework,
+  readAsStringAsync,
+} from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {
   createContext,
@@ -65,7 +70,9 @@ type ResumeContextValue = {
   savingEdit: boolean;
   updateCurrentContent: (content: ResumeContent) => Promise<boolean>;
   exportingFormat: ExportFormat | null;
-  exportResume: (format: ExportFormat) => Promise<{ ok: boolean; error?: string }>;
+  exportResume: (
+    format: ExportFormat,
+  ) => Promise<{ ok: boolean; filename?: string; error?: string; cancelled?: boolean }>;
 };
 
 const ResumeContext = createContext<ResumeContextValue | null>(null);
@@ -369,7 +376,9 @@ export function ResumeProvider({ children }: PropsWithChildren) {
   );
 
   const exportResume = useCallback(
-    async (format: ExportFormat): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      format: ExportFormat,
+    ): Promise<{ ok: boolean; filename?: string; error?: string; cancelled?: boolean }> => {
       if (!accessToken || !currentVersion) {
         return { ok: false, error: 'No generated resume version available.' };
       }
@@ -379,10 +388,19 @@ export function ResumeProvider({ children }: PropsWithChildren) {
           currentVersion.id,
         )}/export?format=${format}`;
 
+        const rawBase = [
+          currentVersion.content.contact.full_name?.trim(),
+          currentVersion.target_role?.trim() || currentVersion.version_label?.trim(),
+        ]
+          .filter(Boolean)
+          .join('_');
         const safeName =
-          currentVersion.version_label.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+|[._]+$/g, '') ||
-          'resume';
+          rawBase.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[_.-]+|[_.-]+$/g, '') || 'resume';
         const filename = `${safeName}.${format}`;
+        const mimeType =
+          format === 'docx'
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : 'application/pdf';
 
         if (Platform.OS === 'web') {
           const response = await fetch(url, {
@@ -400,10 +418,43 @@ export function ResumeProvider({ children }: PropsWithChildren) {
           link.click();
           link.remove();
           URL.revokeObjectURL(objectUrl);
-          return { ok: true };
+          return { ok: true, filename };
         }
 
-        const destFile = new File(Paths.cache, filename);
+        if (Platform.OS === 'android') {
+          const cacheFile = new File(Paths.cache, filename);
+          if (cacheFile.exists) {
+            cacheFile.delete();
+          }
+          const downloaded = await File.downloadFileAsync(url, cacheFile, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+
+          const permissions =
+            await StorageAccessFramework.requestDirectoryPermissionsAsync();
+          if (!permissions.granted) {
+            return {
+              ok: false,
+              cancelled: true,
+              error: 'Save cancelled — no folder was selected.',
+            };
+          }
+
+          const base64 = await readAsStringAsync(downloaded.uri, {
+            encoding: EncodingType.Base64,
+          });
+          const safUri = await StorageAccessFramework.createFileAsync(
+            permissions.directoryUri,
+            filename,
+            mimeType,
+          );
+          await StorageAccessFramework.writeAsStringAsync(safUri, base64, {
+            encoding: EncodingType.Base64,
+          });
+          return { ok: true, filename };
+        }
+
+        const destFile = new File(Paths.document, filename);
         if (destFile.exists) {
           destFile.delete();
         }
@@ -413,18 +464,19 @@ export function ResumeProvider({ children }: PropsWithChildren) {
         const canShare = await Sharing.isAvailableAsync();
         if (canShare) {
           await Sharing.shareAsync(downloaded.uri, {
-            mimeType:
-              format === 'docx'
-                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                : 'application/pdf',
-            dialogTitle: `Export ${format.toUpperCase()}`,
+            mimeType,
+            UTI:
+              format === 'pdf'
+                ? 'com.adobe.pdf'
+                : 'org.openxmlformats.wordprocessingml.document',
+            dialogTitle: `Save ${filename}`,
           });
         }
-        return { ok: true };
+        return { ok: true, filename };
       } catch (err) {
         return {
           ok: false,
-          error: err instanceof Error ? err.message : `Unable to export ${format.toUpperCase()}.`,
+          error: err instanceof Error ? err.message : `Unable to download ${format.toUpperCase()}.`,
         };
       } finally {
         setExportingFormat(null);

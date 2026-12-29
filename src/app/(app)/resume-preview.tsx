@@ -175,8 +175,16 @@ export default function ResumePreviewScreen() {
   async function handleExport(format: 'docx' | 'pdf') {
     if (exportingFormat) return;
     const res = await exportResume(format);
-    if (!res.ok) {
-      Alert.alert(`Could not export ${format.toUpperCase()}`, res.error ?? 'Please try again.');
+    if (res.ok) {
+      Alert.alert(
+        'Download Complete',
+        res.filename ? `Saved to your device as ${res.filename}` : `Saved ${format.toUpperCase()} to your device.`,
+      );
+    } else {
+      Alert.alert(
+        res.cancelled ? 'Download Cancelled' : `Could not download ${format.toUpperCase()}`,
+        res.error ?? 'Please try again.',
+      );
     }
   }
 
@@ -199,7 +207,7 @@ export default function ResumePreviewScreen() {
                 {exportingFormat === 'docx' ? (
                   <ActivityIndicator color={palette.teal} size="small" />
                 ) : (
-                  <Text style={[styles.docxText, { color: palette.teal }]}>Export DOCX</Text>
+                  <Text style={[styles.docxText, { color: palette.teal }]}>Download DOCX</Text>
                 )}
               </Pressable>
 
@@ -218,7 +226,7 @@ export default function ResumePreviewScreen() {
                 ) : (
                   <>
                     <Text style={styles.pdfDownloadGlyph}>{'\u2193'}</Text>
-                    <Text style={styles.pdfText}>Export PDF</Text>
+                    <Text style={styles.pdfText}>Download PDF</Text>
                   </>
                 )}
               </Pressable>

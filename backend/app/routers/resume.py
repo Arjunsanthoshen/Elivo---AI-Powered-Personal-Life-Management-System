@@ -24,6 +24,7 @@ from app.schemas.resume import (
 )
 from app.services.resume_service import (
     collect_selected_items,
+    format_human_date_range,
     generate_resume_with_gemini,
     match_keywords_with_gemini,
     render_resume_docx,
@@ -62,8 +63,8 @@ def _format_date_range(start_date: Any, end_date: Any) -> str:
     start = str(start_date or "").strip()
     end = str(end_date or "").strip()
     if start and end:
-        return f"{start} - {end}"
-    return start or end
+        return format_human_date_range(f"{start} - {end}")
+    return format_human_date_range(start or end)
 
 
 def _split_details(description: Any) -> list[str]:
@@ -81,8 +82,23 @@ def _profile_item_to_source_item(row: dict[str, Any], section: ResumeSectionKey)
     value = str(row.get("value") or "").strip()
     label = str(row.get("label") or "").strip()
     organization = str(row.get("organization") or "").strip()
-    title = value or label or "Untitled"
-    subtitle = organization or (label if value and label and label.lower() != value.lower() else "")
+
+    if section == "projects":
+        title = label or value or "Untitled Project"
+        subtitle = " | ".join(
+            part
+            for part in (
+                value if value and value.lower() != title.lower() else "",
+                organization if organization and organization.lower() != title.lower() else "",
+            )
+            if part
+        )
+    elif section == "internships":
+        title = value or label or "Intern"
+        subtitle = organization or (label if value and label and label.lower() != value.lower() else "")
+    else:
+        title = value or label or "Untitled"
+        subtitle = organization or (label if value and label and label.lower() != value.lower() else "")
 
     return SourceItem(
         id=str(row["id"]),
@@ -160,7 +176,7 @@ def _load_user_source_data(user: AuthenticatedUser) -> ResumeSourceDataResponse:
 
 
 def _normalize_template_id(raw_template: Any) -> TemplateId:
-    value = str(raw_template or "ats_safe").strip().lower()
+    value = str(raw_template or "ats_safe").strip().lower().replace("-", "_").replace(" ", "_")
     if value in ("ats_safe", "modern", "professional"):
         return cast(TemplateId, value)
     return "ats_safe"
@@ -463,6 +479,7 @@ def export_version(
             include_photo=version.include_photo,
             photo_bytes=photo_bytes,
             section_order=version.section_order,
+            target_role=version.target_role,
         )
         media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         filename = _safe_filename(version.version_label, "docx")
@@ -473,6 +490,7 @@ def export_version(
             include_photo=version.include_photo,
             photo_bytes=photo_bytes,
             section_order=version.section_order,
+            target_role=version.target_role,
         )
         media_type = "application/pdf"
         filename = _safe_filename(version.version_label, "pdf")
