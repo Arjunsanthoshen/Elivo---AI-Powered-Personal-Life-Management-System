@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from app.core.config import get_settings
 from app.core.supabase import AuthenticatedUser, get_current_user, get_user_client
 from app.schemas.resume import (
+    DEFAULT_SECTION_ORDER,
     ExportFormat,
     KeywordMatchRequest,
     KeywordMatchResponse,
@@ -165,12 +166,30 @@ def _normalize_template_id(raw_template: Any) -> TemplateId:
     return "ats_safe"
 
 
+def _normalize_section_order(raw_order: Any) -> list[ResumeSectionKey]:
+    seen: set[ResumeSectionKey] = set()
+    ordered: list[ResumeSectionKey] = []
+    if isinstance(raw_order, list):
+        for entry in raw_order:
+            if entry in _SECTION_KEYS and entry not in seen:
+                key = cast(ResumeSectionKey, entry)
+                seen.add(key)
+                ordered.append(key)
+    for key in DEFAULT_SECTION_ORDER:
+        if key not in seen:
+            ordered.append(key)
+    return ordered
+
+
 def _row_to_version_out(row: dict[str, Any]) -> ResumeVersionOut:
     raw_content = row.get("generated_content") or {}
     content = ResumeContent.model_validate(raw_content)
     raw_match = row.get("jd_keyword_match")
     jd_match = KeywordMatchResponse.model_validate(raw_match) if isinstance(raw_match, dict) else None
     selected_ids = row.get("selected_item_ids") or []
+    section_order = _normalize_section_order(
+        raw_content.get("section_order") if isinstance(raw_content, dict) else None
+    )
     tips = (
         raw_content.get("tips")
         if isinstance(raw_content, dict) and isinstance(raw_content.get("tips"), list)
@@ -186,6 +205,7 @@ def _row_to_version_out(row: dict[str, Any]) -> ResumeVersionOut:
         template_id=_normalize_template_id(row.get("template_name")),
         include_photo=bool(row.get("include_photo", False)),
         selected_item_ids=[str(item_id) for item_id in selected_ids],
+        section_order=section_order,
         content=content,
         jd_keyword_match=jd_match,
         tips=[str(tip) for tip in tips],
@@ -278,6 +298,7 @@ def generate_resume(
 
     content_payload = content.model_dump(mode="json")
     content_payload["tips"] = tips
+    content_payload["section_order"] = _normalize_section_order(payload.section_order)
 
     insert_payload = {
         "owner_user_id": user.id,
@@ -367,11 +388,24 @@ def update_version(
     if payload.include_photo is not None:
         effective_template = payload.template_id or _normalize_template_id(existing.get("template_name"))
         update_fields["include_photo"] = False if effective_template == "ats_safe" else payload.include_photo
-    if payload.content is not None:
-        content_payload = payload.content.model_dump(mode="json")
+    if payload.content is not None or payload.section_order is not None:
         existing_content = existing.get("generated_content") or {}
+        if payload.content is not None:
+            content_payload = payload.content.model_dump(mode="json")
+        elif isinstance(existing_content, dict):
+            content_payload = dict(existing_content)
+        else:
+            content_payload = {}
+
         if isinstance(existing_content, dict) and isinstance(existing_content.get("tips"), list):
             content_payload["tips"] = existing_content["tips"]
+
+        if payload.section_order is not None:
+            content_payload["section_order"] = _normalize_section_order(payload.section_order)
+        elif isinstance(existing_content, dict) and "section_order" in existing_content:
+            content_payload["section_order"] = _normalize_section_order(
+                existing_content.get("section_order")
+            )
         update_fields["generated_content"] = content_payload
 
     if not update_fields:
@@ -428,6 +462,7 @@ def export_version(
             template_id=version.template_id,
             include_photo=version.include_photo,
             photo_bytes=photo_bytes,
+            section_order=version.section_order,
         )
         media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         filename = _safe_filename(version.version_label, "docx")
@@ -437,6 +472,7 @@ def export_version(
             template_id=version.template_id,
             include_photo=version.include_photo,
             photo_bytes=photo_bytes,
+            section_order=version.section_order,
         )
         media_type = "application/pdf"
         filename = _safe_filename(version.version_label, "pdf")

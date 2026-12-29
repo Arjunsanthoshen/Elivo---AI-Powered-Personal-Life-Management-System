@@ -7,6 +7,14 @@ export type ResumeSectionKey =
   | 'internships'
   | 'certifications_achievements';
 
+export const DEFAULT_SECTION_ORDER: ResumeSectionKey[] = [
+  'education',
+  'skills',
+  'projects',
+  'internships',
+  'certifications_achievements',
+];
+
 export type ResumeContact = {
   full_name: string;
   email: string;
@@ -88,6 +96,7 @@ export type ResumeVersionOut = {
   template_id: TemplateId;
   include_photo: boolean;
   selected_item_ids: string[];
+  section_order: ResumeSectionKey[];
   content: ResumeContent;
   jd_keyword_match: KeywordMatchResult | null;
   tips: string[];

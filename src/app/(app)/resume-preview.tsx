@@ -13,7 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useResume } from '@/components/resume/store';
-import type { ResumeContent } from '@/components/resume/types';
+import { DEFAULT_SECTION_ORDER, type ResumeContent, type ResumeSectionKey } from '@/components/resume/types';
 import {
   ResumeIntro,
   ResumePage,
@@ -57,7 +57,15 @@ export default function ResumePreviewScreen() {
     );
   }
 
-  const { content, template_id: templateId, include_photo: includePhoto, version_label: versionLabel, target_role: targetRole } = currentVersion;
+  const {
+    content,
+    template_id: templateId,
+    include_photo: includePhoto,
+    version_label: versionLabel,
+    target_role: targetRole,
+    section_order: rawSectionOrder,
+  } = currentVersion;
+  const sectionOrder = rawSectionOrder?.length ? rawSectionOrder : DEFAULT_SECTION_ORDER;
   const isAtsSafe = templateId === 'ats_safe';
   const showPhoto = includePhoto && !isAtsSafe;
 
@@ -257,97 +265,105 @@ export default function ResumePreviewScreen() {
               </View>
             </View>
 
-            {/* Summary */}
+            {/* Summary (always stays at top below contact header) */}
             <SectionBlock title="Summary" onEdit={() => openEditor('summary')}>
               <Text style={styles.bodyText}>
                 {content.summary || 'Tap the pencil icon to add a concise summary.'}
               </Text>
             </SectionBlock>
 
-            {/* Skills */}
-            <SectionBlock title="Skills" onEdit={() => openEditor('skills')}>
-              <Text style={styles.bodyText}>
-                {content.skills.length > 0 ? content.skills.join(', ') : 'No skills selected.'}
-              </Text>
-            </SectionBlock>
-
-            {/* Education */}
-            <SectionBlock title="Education" onEdit={() => openEditor('education')}>
-              {content.education.length === 0 ? (
-                <Text style={styles.bodyText}>No education entries.</Text>
-              ) : (
-                content.education.map((edu, idx) => (
-                  <View key={idx} style={styles.entryBlock}>
-                    <View style={styles.entryRow}>
-                      <Text style={styles.entryTitle}>{edu.degree}</Text>
-                      {!!edu.date_range && <Text style={styles.entryDate}>{edu.date_range}</Text>}
-                    </View>
-                    {!!edu.institution && <Text style={styles.entrySub}>{edu.institution}</Text>}
-                    {!!edu.details && <Text style={styles.bodyText}>{edu.details}</Text>}
-                  </View>
-                ))
-              )}
-            </SectionBlock>
-
-            {/* Internships */}
-            <SectionBlock title="Internships" onEdit={() => openEditor('internships')}>
-              {content.internships.length === 0 ? (
-                <Text style={styles.bodyText}>No internships selected.</Text>
-              ) : (
-                content.internships.map((exp, idx) => (
-                  <View key={idx} style={styles.entryBlock}>
-                    <View style={styles.entryRow}>
-                      <Text style={styles.entryTitle}>
-                        {[exp.role, exp.organization].filter(Boolean).join(' — ')}
-                      </Text>
-                      {!!exp.date_range && <Text style={styles.entryDate}>{exp.date_range}</Text>}
-                    </View>
-                    {exp.bullets.map((bullet, bIdx) => (
-                      <Text key={bIdx} style={styles.bulletText}>
+            {/* Reordered dynamic sections */}
+            {sectionOrder.map((sectionKey: ResumeSectionKey) => {
+              if (sectionKey === 'skills') {
+                if (content.skills.length === 0) return null;
+                return (
+                  <SectionBlock key="skills" title="Skills" onEdit={() => openEditor('skills')}>
+                    <Text style={styles.bodyText}>{content.skills.join(', ')}</Text>
+                  </SectionBlock>
+                );
+              }
+              if (sectionKey === 'education') {
+                if (content.education.length === 0) return null;
+                return (
+                  <SectionBlock key="education" title="Education" onEdit={() => openEditor('education')}>
+                    {content.education.map((edu, idx) => (
+                      <View key={idx} style={styles.entryBlock}>
+                        <View style={styles.entryRow}>
+                          <Text style={styles.entryTitle}>{edu.degree}</Text>
+                          {!!edu.date_range && <Text style={styles.entryDate}>{edu.date_range}</Text>}
+                        </View>
+                        {!!edu.institution && <Text style={styles.entrySub}>{edu.institution}</Text>}
+                        {!!edu.details && <Text style={styles.bodyText}>{edu.details}</Text>}
+                      </View>
+                    ))}
+                  </SectionBlock>
+                );
+              }
+              if (sectionKey === 'internships') {
+                if (content.internships.length === 0) return null;
+                return (
+                  <SectionBlock
+                    key="internships"
+                    title="Internships"
+                    onEdit={() => openEditor('internships')}>
+                    {content.internships.map((exp, idx) => (
+                      <View key={idx} style={styles.entryBlock}>
+                        <View style={styles.entryRow}>
+                          <Text style={styles.entryTitle}>
+                            {[exp.role, exp.organization].filter(Boolean).join(' — ')}
+                          </Text>
+                          {!!exp.date_range && <Text style={styles.entryDate}>{exp.date_range}</Text>}
+                        </View>
+                        {exp.bullets.map((bullet, bIdx) => (
+                          <Text key={bIdx} style={styles.bulletText}>
+                            {'• '}
+                            {bullet}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </SectionBlock>
+                );
+              }
+              if (sectionKey === 'projects') {
+                if (content.projects.length === 0) return null;
+                return (
+                  <SectionBlock key="projects" title="Projects" onEdit={() => openEditor('projects')}>
+                    {content.projects.map((proj, idx) => (
+                      <View key={idx} style={styles.entryBlock}>
+                        <View style={styles.entryRow}>
+                          <Text style={styles.entryTitle}>
+                            {[proj.name, proj.tech_stack].filter(Boolean).join(' — ')}
+                          </Text>
+                          {!!proj.date_range && <Text style={styles.entryDate}>{proj.date_range}</Text>}
+                        </View>
+                        {proj.bullets.map((bullet, bIdx) => (
+                          <Text key={bIdx} style={styles.bulletText}>
+                            {'• '}
+                            {bullet}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </SectionBlock>
+                );
+              }
+              if (sectionKey === 'certifications_achievements') {
+                if (content.certifications_achievements.length === 0) return null;
+                return (
+                  <View key="certifications_achievements" style={styles.sectionBlock}>
+                    <Text style={styles.sectionTitle}>Certifications & Achievements</Text>
+                    {content.certifications_achievements.map((cert, idx) => (
+                      <Text key={idx} style={styles.bulletText}>
                         {'• '}
-                        {bullet}
+                        {cert}
                       </Text>
                     ))}
                   </View>
-                ))
-              )}
-            </SectionBlock>
-
-            {/* Projects */}
-            <SectionBlock title="Projects" onEdit={() => openEditor('projects')}>
-              {content.projects.length === 0 ? (
-                <Text style={styles.bodyText}>No projects selected.</Text>
-              ) : (
-                content.projects.map((proj, idx) => (
-                  <View key={idx} style={styles.entryBlock}>
-                    <View style={styles.entryRow}>
-                      <Text style={styles.entryTitle}>
-                        {[proj.name, proj.tech_stack].filter(Boolean).join(' — ')}
-                      </Text>
-                      {!!proj.date_range && <Text style={styles.entryDate}>{proj.date_range}</Text>}
-                    </View>
-                    {proj.bullets.map((bullet, bIdx) => (
-                      <Text key={bIdx} style={styles.bulletText}>
-                        {'• '}
-                        {bullet}
-                      </Text>
-                    ))}
-                  </View>
-                ))
-              )}
-            </SectionBlock>
-
-            {content.certifications_achievements.length > 0 && (
-              <View style={styles.sectionBlock}>
-                <Text style={styles.sectionTitle}>Certifications & Achievements</Text>
-                {content.certifications_achievements.map((cert, idx) => (
-                  <Text key={idx} style={styles.bulletText}>
-                    {'• '}
-                    {cert}
-                  </Text>
-                ))}
-              </View>
-            )}
+                );
+              }
+              return null;
+            })}
           </View>
 
           <View style={styles.disclaimerRow}>

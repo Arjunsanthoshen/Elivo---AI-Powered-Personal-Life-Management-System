@@ -13,6 +13,14 @@ ResumeSectionKey = Literal[
     "certifications_achievements",
 ]
 
+DEFAULT_SECTION_ORDER: list[ResumeSectionKey] = [
+    "education",
+    "skills",
+    "projects",
+    "internships",
+    "certifications_achievements",
+]
+
 
 class ResumeContact(BaseModel):
     full_name: str = ""
@@ -114,6 +122,7 @@ class ResumeGenerateRequest(BaseModel):
     template_id: TemplateId = "ats_safe"
     include_photo: bool = False
     selected_item_ids: list[str] = Field(default_factory=list)
+    section_order: list[ResumeSectionKey] = Field(default_factory=lambda: list(DEFAULT_SECTION_ORDER))
     version_label: str | None = Field(default=None, max_length=120)
 
 
@@ -140,6 +149,7 @@ class ResumeVersionOut(BaseModel):
     template_id: TemplateId
     include_photo: bool
     selected_item_ids: list[str] = Field(default_factory=list)
+    section_order: list[ResumeSectionKey] = Field(default_factory=lambda: list(DEFAULT_SECTION_ORDER))
     content: ResumeContent
     jd_keyword_match: KeywordMatchResponse | None = None
     tips: list[str] = Field(default_factory=list)
@@ -151,4 +161,5 @@ class ResumeVersionUpdateRequest(BaseModel):
     version_label: str | None = Field(default=None, min_length=1, max_length=120)
     template_id: TemplateId | None = None
     include_photo: bool | None = None
+    section_order: list[ResumeSectionKey] | None = None
     content: ResumeContent | None = None

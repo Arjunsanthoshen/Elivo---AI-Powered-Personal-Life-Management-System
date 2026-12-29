@@ -19,10 +19,12 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from app.core.config import get_settings
 from app.schemas.resume import (
+    DEFAULT_SECTION_ORDER,
     GeminiKeywordMatchPayload,
     GeminiResumeDraftPayload,
     KeywordMatchResponse,
     ResumeContent,
+    ResumeSectionKey,
     ResumeSourceDataResponse,
     SourceItem,
     TemplateId,
@@ -223,12 +225,26 @@ def _format_contact_line(content: ResumeContent) -> str:
     return " | ".join(parts)
 
 
+def _ordered_sections(section_order: list[ResumeSectionKey] | None) -> list[ResumeSectionKey]:
+    seen: set[ResumeSectionKey] = set()
+    ordered: list[ResumeSectionKey] = []
+    for key in section_order or []:
+        if key in DEFAULT_SECTION_ORDER and key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    for key in DEFAULT_SECTION_ORDER:
+        if key not in seen:
+            ordered.append(key)
+    return ordered
+
+
 def render_resume_pdf(
     content: ResumeContent,
     *,
     template_id: TemplateId,
     include_photo: bool,
     photo_bytes: bytes | None = None,
+    section_order: list[ResumeSectionKey] | None = None,
 ) -> bytes:
     """Render saved/edited resume content to PDF via ReportLab."""
     buf = io.BytesIO()
@@ -320,46 +336,43 @@ def render_resume_pdf(
         story.append(Paragraph("SUMMARY", heading_style))
         story.append(Paragraph(content.summary.strip(), body_style))
 
-    if content.skills:
-        story.append(Paragraph("SKILLS", heading_style))
-        story.append(Paragraph(", ".join(content.skills), body_style))
-
-    if content.education:
-        story.append(Paragraph("EDUCATION", heading_style))
-        for edu in content.education:
-            header = f"{edu.degree} — {edu.institution}"
-            if edu.date_range:
-                header += f" ({edu.date_range})"
-            story.append(Paragraph(header, item_title_style))
-            if edu.details:
-                story.append(Paragraph(edu.details, body_style))
-
-    if content.internships:
-        story.append(Paragraph("INTERNSHIPS", heading_style))
-        for exp in content.internships:
-            header = f"{exp.role} — {exp.organization}"
-            if exp.date_range:
-                header += f" ({exp.date_range})"
-            story.append(Paragraph(header, item_title_style))
-            for bullet in exp.bullets:
-                story.append(Paragraph(f"• {bullet}", bullet_style))
-
-    if content.projects:
-        story.append(Paragraph("PROJECTS", heading_style))
-        for proj in content.projects:
-            header = proj.name
-            if proj.tech_stack:
-                header += f" | {proj.tech_stack}"
-            if proj.date_range:
-                header += f" ({proj.date_range})"
-            story.append(Paragraph(header, item_title_style))
-            for bullet in proj.bullets:
-                story.append(Paragraph(f"• {bullet}", bullet_style))
-
-    if content.certifications_achievements:
-        story.append(Paragraph("CERTIFICATIONS & ACHIEVEMENTS", heading_style))
-        for cert in content.certifications_achievements:
-            story.append(Paragraph(f"• {cert}", bullet_style))
+    for section_key in _ordered_sections(section_order):
+        if section_key == "skills" and content.skills:
+            story.append(Paragraph("SKILLS", heading_style))
+            story.append(Paragraph(", ".join(content.skills), body_style))
+        elif section_key == "education" and content.education:
+            story.append(Paragraph("EDUCATION", heading_style))
+            for edu in content.education:
+                header = f"{edu.degree} — {edu.institution}"
+                if edu.date_range:
+                    header += f" ({edu.date_range})"
+                story.append(Paragraph(header, item_title_style))
+                if edu.details:
+                    story.append(Paragraph(edu.details, body_style))
+        elif section_key == "internships" and content.internships:
+            story.append(Paragraph("INTERNSHIPS", heading_style))
+            for exp in content.internships:
+                header = f"{exp.role} — {exp.organization}"
+                if exp.date_range:
+                    header += f" ({exp.date_range})"
+                story.append(Paragraph(header, item_title_style))
+                for bullet in exp.bullets:
+                    story.append(Paragraph(f"• {bullet}", bullet_style))
+        elif section_key == "projects" and content.projects:
+            story.append(Paragraph("PROJECTS", heading_style))
+            for proj in content.projects:
+                header = proj.name
+                if proj.tech_stack:
+                    header += f" | {proj.tech_stack}"
+                if proj.date_range:
+                    header += f" ({proj.date_range})"
+                story.append(Paragraph(header, item_title_style))
+                for bullet in proj.bullets:
+                    story.append(Paragraph(f"• {bullet}", bullet_style))
+        elif section_key == "certifications_achievements" and content.certifications_achievements:
+            story.append(Paragraph("CERTIFICATIONS & ACHIEVEMENTS", heading_style))
+            for cert in content.certifications_achievements:
+                story.append(Paragraph(f"• {cert}", bullet_style))
 
     doc.build(story)
     return buf.getvalue()
@@ -371,6 +384,7 @@ def render_resume_docx(
     template_id: TemplateId,
     include_photo: bool,
     photo_bytes: bytes | None = None,
+    section_order: list[ResumeSectionKey] | None = None,
 ) -> bytes:
     """Render saved/edited resume content to an editable ATS-friendly DOCX."""
     doc = DocxDocument()
@@ -406,52 +420,49 @@ def render_resume_docx(
         add_section_heading("SUMMARY")
         doc.add_paragraph(content.summary.strip())
 
-    if content.skills:
-        add_section_heading("SKILLS")
-        doc.add_paragraph(", ".join(content.skills))
-
-    if content.education:
-        add_section_heading("EDUCATION")
-        for edu in content.education:
-            header = f"{edu.degree} — {edu.institution}"
-            if edu.date_range:
-                header += f" ({edu.date_range})"
-            p = doc.add_paragraph()
-            r = p.add_run(header)
-            r.bold = True
-            if edu.details:
-                doc.add_paragraph(edu.details)
-
-    if content.internships:
-        add_section_heading("INTERNSHIPS")
-        for exp in content.internships:
-            header = f"{exp.role} — {exp.organization}"
-            if exp.date_range:
-                header += f" ({exp.date_range})"
-            p = doc.add_paragraph()
-            r = p.add_run(header)
-            r.bold = True
-            for bullet in exp.bullets:
-                doc.add_paragraph(bullet, style="List Bullet")
-
-    if content.projects:
-        add_section_heading("PROJECTS")
-        for proj in content.projects:
-            header = proj.name
-            if proj.tech_stack:
-                header += f" | {proj.tech_stack}"
-            if proj.date_range:
-                header += f" ({proj.date_range})"
-            p = doc.add_paragraph()
-            r = p.add_run(header)
-            r.bold = True
-            for bullet in proj.bullets:
-                doc.add_paragraph(bullet, style="List Bullet")
-
-    if content.certifications_achievements:
-        add_section_heading("CERTIFICATIONS & ACHIEVEMENTS")
-        for cert in content.certifications_achievements:
-            doc.add_paragraph(cert, style="List Bullet")
+    for section_key in _ordered_sections(section_order):
+        if section_key == "skills" and content.skills:
+            add_section_heading("SKILLS")
+            doc.add_paragraph(", ".join(content.skills))
+        elif section_key == "education" and content.education:
+            add_section_heading("EDUCATION")
+            for edu in content.education:
+                header = f"{edu.degree} — {edu.institution}"
+                if edu.date_range:
+                    header += f" ({edu.date_range})"
+                p = doc.add_paragraph()
+                r = p.add_run(header)
+                r.bold = True
+                if edu.details:
+                    doc.add_paragraph(edu.details)
+        elif section_key == "internships" and content.internships:
+            add_section_heading("INTERNSHIPS")
+            for exp in content.internships:
+                header = f"{exp.role} — {exp.organization}"
+                if exp.date_range:
+                    header += f" ({exp.date_range})"
+                p = doc.add_paragraph()
+                r = p.add_run(header)
+                r.bold = True
+                for bullet in exp.bullets:
+                    doc.add_paragraph(bullet, style="List Bullet")
+        elif section_key == "projects" and content.projects:
+            add_section_heading("PROJECTS")
+            for proj in content.projects:
+                header = proj.name
+                if proj.tech_stack:
+                    header += f" | {proj.tech_stack}"
+                if proj.date_range:
+                    header += f" ({proj.date_range})"
+                p = doc.add_paragraph()
+                r = p.add_run(header)
+                r.bold = True
+                for bullet in proj.bullets:
+                    doc.add_paragraph(bullet, style="List Bullet")
+        elif section_key == "certifications_achievements" and content.certifications_achievements:
+            add_section_heading("CERTIFICATIONS & ACHIEVEMENTS")
+            for cert in content.certifications_achievements:
+                doc.add_paragraph(cert, style="List Bullet")
 
     buf = io.BytesIO()
     doc.save(buf)

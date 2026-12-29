@@ -12,15 +12,16 @@ import {
 import { Platform } from 'react-native';
 
 import { useSession } from '@/auth/session';
-import type {
-  ExportFormat,
-  KeywordMatchResult,
-  ResumeContent,
-  ResumeSectionKey,
-  ResumeSourceData,
-  ResumeVersionOut,
-  SourceItem,
-  TemplateId,
+import {
+  DEFAULT_SECTION_ORDER,
+  type ExportFormat,
+  type KeywordMatchResult,
+  type ResumeContent,
+  type ResumeSectionKey,
+  type ResumeSourceData,
+  type ResumeVersionOut,
+  type SourceItem,
+  type TemplateId,
 } from '@/components/resume/types';
 import { resumeRoles } from '@/constants/resume';
 import { API_BASE_URL } from '@/lib/api-url';
@@ -44,6 +45,9 @@ type ResumeContextValue = {
   selectedItemIds: string[];
   toggleItem: (itemId: string) => void;
   toggleSection: (section: ResumeSectionKey) => void;
+  sectionOrder: ResumeSectionKey[];
+  setSectionOrder: (order: ResumeSectionKey[]) => void;
+  moveSection: (section: ResumeSectionKey, direction: 'up' | 'down') => void;
   addCustomCertification: (title: string, issuer?: string, dateRange?: string) => void;
 
   // JD Keyword Match (Screen 2)
@@ -97,6 +101,7 @@ export function ResumeProvider({ children }: PropsWithChildren) {
   const [loadingSource, setLoadingSource] = useState<boolean>(false);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [sectionOrder, setSectionOrder] = useState<ResumeSectionKey[]>(DEFAULT_SECTION_ORDER);
 
   const [keywordMatch, setKeywordMatch] = useState<KeywordMatchResult | null>(null);
   const [matchingKeywords, setMatchingKeywords] = useState<boolean>(false);
@@ -104,9 +109,18 @@ export function ResumeProvider({ children }: PropsWithChildren) {
 
   const [generating, setGenerating] = useState<boolean>(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
-  const [currentVersion, setCurrentVersion] = useState<ResumeVersionOut | null>(null);
+  const [currentVersion, setCurrentVersionState] = useState<ResumeVersionOut | null>(null);
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
+
+  const setCurrentVersion = useCallback((version: ResumeVersionOut | null) => {
+    setCurrentVersionState(version);
+    if (version?.section_order?.length) {
+      setSectionOrder(version.section_order);
+    } else if (!version) {
+      setSectionOrder(DEFAULT_SECTION_ORDER);
+    }
+  }, []);
 
   const setTemplateId = useCallback((next: TemplateId) => {
     setTemplateIdState(next);
@@ -157,7 +171,7 @@ export function ResumeProvider({ children }: PropsWithChildren) {
     return () => {
       active = false;
     };
-  }, [accessToken, refreshSourceData]);
+  }, [accessToken, refreshSourceData, setCurrentVersion]);
 
   const toggleItem = useCallback((itemId: string) => {
     setSelectedItemIds((prev) =>
@@ -184,6 +198,19 @@ export function ResumeProvider({ children }: PropsWithChildren) {
     },
     [sourceData],
   );
+
+  const moveSection = useCallback((section: ResumeSectionKey, direction: 'up' | 'down') => {
+    setSectionOrder((prev) => {
+      const idx = prev.indexOf(section);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  }, []);
 
   const addCustomCertification = useCallback(
     (title: string, issuer = '', dateRange = '') => {
@@ -287,6 +314,7 @@ export function ResumeProvider({ children }: PropsWithChildren) {
           template_id: templateId,
           include_photo: templateId === 'ats_safe' ? false : includePhoto,
           selected_item_ids: selectedItemIds,
+          section_order: sectionOrder,
         }),
       });
       if (!response.ok) {
@@ -304,7 +332,7 @@ export function ResumeProvider({ children }: PropsWithChildren) {
     } finally {
       setGenerating(false);
     }
-  }, [accessToken, targetRole, jobDescription, templateId, includePhoto, selectedItemIds]);
+  }, [accessToken, targetRole, jobDescription, templateId, includePhoto, selectedItemIds, sectionOrder, setCurrentVersion]);
 
   const updateCurrentContent = useCallback(
     async (content: ResumeContent): Promise<boolean> => {
@@ -319,7 +347,10 @@ export function ResumeProvider({ children }: PropsWithChildren) {
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ content }),
+            body: JSON.stringify({
+              content,
+              section_order: currentVersion.section_order ?? sectionOrder,
+            }),
           },
         );
         if (!response.ok) {
@@ -334,7 +365,7 @@ export function ResumeProvider({ children }: PropsWithChildren) {
         setSavingEdit(false);
       }
     },
-    [accessToken, currentVersion],
+    [accessToken, currentVersion, sectionOrder, setCurrentVersion],
   );
 
   const exportResume = useCallback(
@@ -419,6 +450,9 @@ export function ResumeProvider({ children }: PropsWithChildren) {
       selectedItemIds,
       toggleItem,
       toggleSection,
+      sectionOrder,
+      setSectionOrder,
+      moveSection,
       addCustomCertification,
       keywordMatch,
       matchingKeywords,
@@ -447,6 +481,8 @@ export function ResumeProvider({ children }: PropsWithChildren) {
       selectedItemIds,
       toggleItem,
       toggleSection,
+      sectionOrder,
+      moveSection,
       addCustomCertification,
       keywordMatch,
       matchingKeywords,
@@ -456,6 +492,7 @@ export function ResumeProvider({ children }: PropsWithChildren) {
       generateError,
       generateResume,
       currentVersion,
+      setCurrentVersion,
       savingEdit,
       updateCurrentContent,
       exportingFormat,
