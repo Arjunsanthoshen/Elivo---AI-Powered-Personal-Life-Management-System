@@ -55,13 +55,14 @@ Return valid JSON matching the schema with:
 Keep lists concise (max 15 total keywords). Do not invent facts."""
 
 RESUME_DRAFT_PROMPT = """You are an expert ATS resume writer.
-Draft a tailored, concise resume for the target role using ONLY the provided selected source records and contact details.
-STRICT GROUNDING RULES:
-1. NEVER invent employers, degrees, institutions, projects, dates, certifications, or skills not present in the provided source records.
+Draft a tailored, concise resume specifically targeted at the given target_role using ONLY the provided selected source records and contact details.
+STRICT GROUNDING & ROLE-TAILORING RULES:
+1. NEVER invent employers, degrees, institutions, projects, dates, certifications, metrics, or skills not present in the provided source records.
 2. Preserve exact institution names, degrees, organizations, project names, and dates.
-3. For summary: write 2-3 concise, impact-oriented lines tailored to the target role and optional job description.
-4. For internships and projects: turn the provided details into strong, concise resume bullet points without fabricating metrics.
-5. Return valid JSON matching the schema, plus 1-3 short actionable improvement tips in "tips"."""
+3. Summary: write 2-3 concise, impact-oriented lines specifically positioning the candidate for target_role (and the optional job description if provided).
+4. Skills: keep all relevant skills from the user's selected records, but reorder and prioritise them so the skills most directly relevant to target_role appear first. Do not add any skills not present in the source data.
+5. Internships & Projects: reframe existing bullet points to emphasize the responsibilities, tools, and outcomes most relevant to target_role (for example, highlighting UI/React work for Frontend Developer vs. API/SQL work for Backend Developer), strictly grounded in the source data without fabricating metrics or facts.
+6. Return valid JSON matching the schema, plus 1-3 short actionable improvement tips in "tips"."""
 
 
 def format_human_date_range(raw: str) -> str:
