@@ -1,15 +1,18 @@
 import { Stack } from 'expo-router';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { SessionProvider, useSession } from '@/auth/session';
 import { AppearanceProvider } from '@/components/appearance-provider';
 
 export default function RootLayout() {
   return (
-    <AppearanceProvider>
-      <SessionProvider>
-        <SessionStack />
-      </SessionProvider>
-    </AppearanceProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <AppearanceProvider>
+        <SessionProvider>
+          <SessionStack />
+        </SessionProvider>
+      </AppearanceProvider>
+    </GestureHandlerRootView>
   );
 }
 
