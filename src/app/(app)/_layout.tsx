@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router';
 
+import { AutofillSyncBridge } from '@/components/autofill/sync';
 import { ProfileProvider } from '@/components/profile/provider';
 import { useSession } from '@/auth/session';
 import { VaultProvider } from '@/components/documents/vault';
@@ -22,6 +23,7 @@ export default function AppGroupLayout() {
             <VaultProvider key={session.user.id}>
               <FoodLogProvider>
                 <AppStack />
+                <AutofillSyncBridge />
                 <NotificationToastHost />
               </FoodLogProvider>
             </VaultProvider>

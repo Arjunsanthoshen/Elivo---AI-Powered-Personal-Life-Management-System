@@ -4,6 +4,7 @@ import { createContext, type PropsWithChildren, useContext, useEffect, useState 
 import { ActivityIndicator, AppState, Platform } from 'react-native';
 
 import { AuthDialog } from '@/auth/auth-screen';
+import { clearNativeAutofillSnapshot } from '@/components/autofill/native';
 import { useTheme } from '@/hooks/use-theme';
 import { supabase } from '@/lib/supabase';
 
@@ -30,6 +31,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
         if (!session) {
           setState({ session: null, recovering: false });
           if (event === 'SIGNED_OUT') {
+            void clearNativeAutofillSnapshot();
             void AsyncStorage.removeItem(recoveryKey).catch(() => setRestoreError(true));
           }
           return;

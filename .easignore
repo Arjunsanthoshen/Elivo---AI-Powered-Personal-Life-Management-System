@@ -1,0 +1,64 @@
+# EAS Build upload exclusions (replaces .gitignore completely, so keep all .gitignore entries below).
+
+# --- Copied from .gitignore ---
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# typescript
+*.tsbuildinfo
+
+example
+
+# generated native folders
+/ios
+/android
+
+# Python generated files
+__pycache__/
+*.py[cod]
+.venv/
+
+# --- Non-mobile files excluded from EAS uploads ---
+backend/
+tests/
+scripts/
+*.log
+google-autofill*.log
+README.md
+AGENTS.md
+LICENSE
+.agents/
+.codex/
+.aws/
+.vscode/

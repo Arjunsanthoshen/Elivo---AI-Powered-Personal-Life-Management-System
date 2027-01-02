@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="elivo_accessibility_probe_description">Temporary read-only diagnostic probe for inspecting Chrome Google Forms structure locally in Logcat. Never reads editable field values or uploads data.</string>
+</resources>

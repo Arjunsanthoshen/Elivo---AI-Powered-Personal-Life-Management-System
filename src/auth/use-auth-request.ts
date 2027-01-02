@@ -1,9 +1,11 @@
 import { isAuthError, isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { useRef, useState } from 'react';
 
+import { clearNativeAutofillSnapshot } from '@/components/autofill/native';
 import { supabase } from '@/lib/supabase';
 
 export async function signOut() {
+  await clearNativeAutofillSnapshot();
   const { error } = await supabase.auth.signOut({ scope: 'local' });
   if (error) throw error;
 }

@@ -19,14 +19,22 @@ export function Button({ label, onPress, variant = 'primary', icon, leading, tin
   const theme = useTheme();
   const primary = variant === 'primary';
   const neutral = variant === 'neutral';
-  const color = primary ? theme.onButton : neutral ? theme.text : theme.accent;
+  const color = disabled
+    ? theme.textSecondary
+    : primary
+      ? theme.onButton
+      : neutral
+        ? theme.text
+        : theme.accent;
 
-  const primaryStyle = {
-    backgroundColor: theme.button,
-    ...(Platform.OS === 'web'
-      ? { backgroundImage: theme.buttonGradient }
-      : { experimental_backgroundImage: theme.buttonGradient }),
-  };
+  const primaryStyle = disabled
+    ? { backgroundColor: theme.backgroundSelected, borderWidth: 1, borderColor: theme.divider }
+    : {
+        backgroundColor: theme.button,
+        ...(Platform.OS === 'web'
+          ? { backgroundImage: theme.buttonGradient }
+          : { experimental_backgroundImage: theme.buttonGradient }),
+      };
 
   return (
     <Pressable
@@ -36,8 +44,11 @@ export function Button({ label, onPress, variant = 'primary', icon, leading, tin
       accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.button,
-        primary ? primaryStyle : { borderWidth: 1, borderColor: neutral ? theme.border : theme.accent },
-        (pressed || disabled) && styles.pressed,
+        primary
+          ? primaryStyle
+          : { borderWidth: 1, borderColor: disabled ? theme.divider : neutral ? theme.border : theme.accent },
+        disabled && styles.disabled,
+        pressed && !disabled && styles.pressed,
       ]}>
       {leading}
       {icon && <Image source={icon} tintColor={tintIcon ? color : undefined} style={styles.icon} />}
@@ -60,6 +71,7 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.two,
   },
   pressed: { opacity: 0.75 },
+  disabled: { opacity: 0.7 },
   label: { flexShrink: 1, textAlign: 'center' },
   icon: { width: 22, height: 22 },
 });

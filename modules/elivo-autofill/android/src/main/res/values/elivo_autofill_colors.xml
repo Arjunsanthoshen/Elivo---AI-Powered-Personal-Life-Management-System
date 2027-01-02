@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="elivo_autofill_surface">#FFFFFF</color>
+  <color name="elivo_autofill_border">#CBD5E1</color>
+  <color name="elivo_autofill_icon_bg">#E6F4F2</color>
+  <color name="elivo_autofill_brand_bg">#0B192C</color>
+  <color name="elivo_autofill_brand_text">#FFFFFF</color>
+  <color name="elivo_autofill_title">#0F172A</color>
+  <color name="elivo_autofill_subtitle">#475569</color>
+  <color name="elivo_autofill_lock_bg">#FEF3C7</color>
+  <color name="elivo_autofill_lock_tint">#995600</color>
+</resources>

@@ -232,19 +232,6 @@ export function VaultProvider({ children }: PropsWithChildren) {
           const message = err instanceof Error && /read|PDF|image|size|empty/i.test(err.message)
             ? err.message
             : uploadErrorMessage(err);
-          if (typeof __DEV__ !== 'undefined' && __DEV__) {
-            const record = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
-            console.warn('[upload-diag] batch_upload_failed', {
-              mimeType: nextItem.file.mimeType,
-              size: nextItem.file.size,
-              name: err instanceof Error ? err.name : typeof err,
-              message: err instanceof Error ? err.message : String(err),
-              code: record.code,
-              status: record.status,
-              statusCode: record.statusCode,
-              displayMessage: message,
-            });
-          }
           updateBatch(current => current.map(item => item.id === nextItem.id ? { ...item, status: 'error', error: message } : item));
         }
       }

@@ -6,22 +6,6 @@ export const DOCUMENT_BUCKET = (
   || 'documents'
 );
 export const PREVIEW_SECONDS = 300;
-// Temporary upload diagnostics (dev-only; never logs file bytes, titles, or tokens).
-function diagError(error: unknown) {
-  if (!error || typeof error !== 'object') return { value: String(error) };
-  const record = error as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of ['name', 'message', 'code', 'details', 'hint', 'status', 'statusCode']) {
-    if (record[key] !== undefined) out[key] = record[key];
-  }
-  if (record.originalError !== undefined) out.originalError = diagError(record.originalError);
-  return out;
-}
-function diagLog(stage: string, payload?: Record<string, unknown>) {
-  if (typeof __DEV__ !== 'undefined' && __DEV__) {
-    console.log(`[upload-diag] ${stage}`, payload ?? {});
-  }
-}
 export class UnconfirmedDocumentOperation extends Error {
   constructor() { super('The server did not confirm the document operation.'); }
 }
@@ -92,37 +76,22 @@ export class DuplicateDocumentError extends Error {
   constructor(public file: VaultFile) { super('This document is already in your Vault.'); }
 }
 async function uploadVerifiedBytes(storagePath: string, mime: DocumentDraft['mimeType'], bytes: ArrayBuffer) {
-  const startedMs = Date.now();
-  diagLog('storage_upload_start', { storagePath, mimeType: mime, byteLength: bytes.byteLength });
   const { error: uploadError } = await bucket().upload(storagePath, bytes, { contentType: mime, upsert: false, cacheControl: '0' });
-  diagLog('storage_upload_result', {
-    storagePath,
-    elapsedMs: Date.now() - startedMs,
-    ok: !uploadError,
-    ...(uploadError && { error: diagError(uploadError) }),
-  });
   if (uploadError) {
     const uncertain = uploadError.name === 'StorageUnknownError' || ('status' in uploadError && Number(uploadError.status) >= 500);
     const duplicate = ('status' in uploadError && Number(uploadError.status) === 409) || ('code' in uploadError && ['Duplicate', 'ResourceAlreadyExists', 'KeyAlreadyExists'].includes(String(uploadError.code)));
-    diagLog('storage_upload_classify', { uncertain, duplicate, error: diagError(uploadError) });
     if (!uncertain && !duplicate) throw uploadError;
     // Storage may have committed the bytes before a previous metadata insert
     // failed. Confirm the original bytes before reusing the same object path.
     try {
       const { data: stored, error } = await bucket().download(storagePath);
-      if (error || !stored) {
-        diagLog('storage_verify_download_failed', { storagePath, hasStored: !!stored, error: error ? diagError(error) : null });
-        throw new UnconfirmedDocumentOperation();
-      }
+      if (error || !stored) throw new UnconfirmedDocumentOperation();
       const existingBytes = new Uint8Array(await stored.arrayBuffer());
       const selectedBytes = new Uint8Array(bytes);
-      const bytesMatch = existingBytes.length === selectedBytes.length && existingBytes.every((byte, index) => byte === selectedBytes[index]);
-      diagLog('storage_verify_download_result', { storagePath, existingLength: existingBytes.length, selectedLength: selectedBytes.length, bytesMatch });
-      if (!bytesMatch) {
+      if (existingBytes.length !== selectedBytes.length || !existingBytes.every((byte, index) => byte === selectedBytes[index])) {
         throw new UnconfirmedDocumentOperation();
       }
-    } catch (verifyError) {
-      diagLog('storage_verify_download_exception', { storagePath, error: diagError(verifyError) });
+    } catch {
       throw new UnconfirmedDocumentOperation();
     }
     return duplicate;
@@ -166,29 +135,24 @@ export async function uploadHashedDocument(userId: string, id: string, draft: Do
   if (issue || !draft.title.trim() || !/^[0-9a-f]{64}$/.test(hash)) throw new Error(issue || 'Invalid document upload.');
   const family = draft.familyProfileId || null;
   if (family) {
-    const { data, error, status } = await supabase.from('family_profiles').select('id').eq('owner_user_id', userId).eq('id', family).maybeSingle();
-    diagLog('family_check', { status, found: !!data, ...(error && { error: diagError(error) }) });
+    const { data, error } = await supabase.from('family_profiles').select('id').eq('owner_user_id', userId).eq('id', family).maybeSingle();
     if (error || !data) throw new Error('The selected family profile is unavailable.');
   }
   let file = matched;
   let newlyReserved = false;
   if (!file) {
-    const insertPath = objectPath(userId, id, draft.mimeType);
-    diagLog('db_insert_start', { documentId: id, storagePath: insertPath, mimeType: draft.mimeType, byteLength: bytes.byteLength, hasFamilyProfile: !!family });
-    const { data, error, status, statusText } = await supabase.from('documents').insert({
+    const { data, error, status } = await supabase.from('documents').insert({
       id, owner_user_id: userId, family_profile_id: family,
       title: draft.title.trim(), document_type: draft.category?.trim() || PENDING_CATEGORY,
-      storage_path: insertPath, mime_type: draft.mimeType,
+      storage_path: objectPath(userId, id, draft.mimeType), mime_type: draft.mimeType,
       file_size_bytes: bytes.byteLength, processing_status: 'uploaded', content_sha256: hash,
     }).select(columns).single();
-    diagLog('db_insert_result', { documentId: id, status, statusText, ok: !error, ...(error && { error: diagError(error) }) });
     if (!error) { file = displayFile(data as DocumentRow); newlyReserved = true; }
     else {
       // A competing insert or lost response may already own this fingerprint.
       let query = supabase.from('documents').select(columns).eq('owner_user_id', userId).eq('content_sha256', hash);
       query = family ? query.eq('family_profile_id', family) : query.is('family_profile_id', null);
       const found = await query.maybeSingle();
-      diagLog('db_insert_reconcile', { documentId: id, status: found.status, found: !!found.data, ...(found.error && { error: diagError(found.error) }) });
       if (found.error) throw new UnconfirmedDocumentOperation();
       if (!found.data) {
         if (status === 0 || status >= 500) throw new UnconfirmedDocumentOperation();
@@ -197,34 +161,20 @@ export async function uploadHashedDocument(userId: string, id: string, draft: Do
       file = displayFile(found.data as DocumentRow);
     }
   }
-  if (file.owner_user_id !== userId || file.family_profile_id !== family) {
-    diagLog('metadata_owner_mismatch', { ownerMatches: file.owner_user_id === userId, familyMatches: file.family_profile_id === family });
-    throw new UnconfirmedDocumentOperation();
-  }
+  if (file.owner_user_id !== userId || file.family_profile_id !== family) throw new UnconfirmedDocumentOperation();
   checkPath(userId, file.storage_path);
   if (!newlyReserved) {
     const exists = await bucket().exists(file.storage_path);
-    diagLog('storage_exists_check', { storagePath: file.storage_path, exists: exists.data, ...(exists.error && { error: diagError(exists.error) }) });
     if (exists.data) throw new DuplicateDocumentError(file);
     if (exists.error && !('code' in exists.error && exists.error.code === 'NoSuchKey')
         && !('status' in exists.error && Number(exists.error.status) === 404)
         && !('statusCode' in exists.error && Number(exists.error.statusCode) === 404)) throw exists.error;
   }
-  if (file.mime_type !== draft.mimeType || (file.file_size_bytes !== null && file.file_size_bytes !== bytes.byteLength)) {
-    diagLog('metadata_file_mismatch', { expectedMime: draft.mimeType, actualMime: file.mime_type, expectedSize: bytes.byteLength, actualSize: file.file_size_bytes });
-    throw new UnconfirmedDocumentOperation();
-  }
+  if (file.mime_type !== draft.mimeType || (file.file_size_bytes !== null && file.file_size_bytes !== bytes.byteLength)) throw new UnconfirmedDocumentOperation();
   const alreadyStored = await uploadVerifiedBytes(file.storage_path, draft.mimeType, bytes);
   // A deletion may have won while the original was being transferred. Clean
   // only this generation's now-unreferenced object, never a later upload.
-  let confirmed: VaultFile | null;
-  try {
-    confirmed = await getDocument(userId, file.id);
-    diagLog('db_confirm_after_upload', { documentId: file.id, confirmed: !!confirmed });
-  } catch (confirmError) {
-    diagLog('db_confirm_after_upload_error', { documentId: file.id, error: diagError(confirmError) });
-    throw confirmError;
-  }
+  const confirmed = await getDocument(userId, file.id);
   if (!confirmed) {
     await removeUnreferencedObject(userId, file.storage_path);
     throw new UnconfirmedDocumentOperation();

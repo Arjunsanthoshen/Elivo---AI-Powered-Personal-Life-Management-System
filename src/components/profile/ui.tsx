@@ -136,7 +136,7 @@ export function ProfileHeading({ autofill = false, detected = false }: { autofil
       </ThemedText>
       <ThemedText style={[Typography.caption, { textAlign: 'center' }]} themeColor="textSecondary">
         {autofill
-          ? 'Review suggested details and apply them to your form.'
+          ? 'Choose which details Elivo may autofill in other apps.'
           : detected ? 'Review detected values before updating your profile.' : 'Update your personal information.'}
       </ThemedText>
     </View>
