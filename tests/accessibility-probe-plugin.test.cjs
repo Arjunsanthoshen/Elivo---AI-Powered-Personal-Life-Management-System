@@ -58,6 +58,7 @@ test('probe XML restricts to Chrome, enables window content retrieval, and has n
 
   assert.match(xml, /android:canRetrieveWindowContent="true"/);
   assert.match(xml, /android:packageNames="com\.android\.chrome"/);
+  assert.match(xml, /typeViewScrolled/);
   assert.doesNotMatch(xml, /canPerformGestures="true"/);
 });
 

@@ -245,6 +245,8 @@ data class AutoScrollSummary(
   fun formatUserMessage(): String {
     val headline = when (stopReason) {
       "end_of_form", "scroll_action_false", "no_scrollable_container" -> "Reached the end of the form."
+      "sensitive_complete" -> "Finished filling eligible fields."
+      "auth_cancelled_or_unavailable" -> "Ordinary fields filled; protected fields remain locked."
       "max_steps" -> "Stopped after reaching the maximum scroll limit."
       "opt_out_blocked" -> "Stopped early to respect site/browser autofill opt-out rules."
       "session_expired" -> "Stopped early because the autofill session expired."
@@ -257,30 +259,36 @@ data class AutoScrollSummary(
     } else {
       ""
     }
-    return "$headline\nFilled: $filled  •  Skipped: $skipped  •  Failed: $failed\nScroll steps: $scrollSteps$sensitiveLine"
+    return "$headline\nFilled: $filled  •  Skipped: $skipped  •  Failed: $failed\nScroll steps: $scrollSteps\nReason: $stopReason$sensitiveLine"
   }
 }
 
 /**
  * Pure scroll-progress and deduplication rules for automatic form traversal.
+ * Uses visible, positive-area WebView content and editable-node positions
+ * (never DOM-order offscreen header text).
  */
 object AutoScrollProgressPolicy {
   const val MAX_AUTO_SCROLL_STEPS = 12
   const val MAX_NO_PROGRESS_STEPS = 2
+  const val MAX_STALE_NODE_RETRIES = 2
   const val SCROLL_INITIAL_DELAY_MS = 350L
-  const val SCROLL_SETTLE_MS = 500L
+  const val SCROLL_AFTER_EVENT_SETTLE_MS = 150L
+  const val SCROLL_EVENT_TIMEOUT_MS = 1200L
 
   fun computeViewportSignature(
-    fieldKeysWithTop: List<Pair<String, Int>>,
-    nonEditableTexts: List<String>,
+    visibleEditablePositions: List<Pair<Int, Int>>,
+    visibleTextsWithTop: List<Pair<String, Int>>,
   ): String {
-    val fieldPart = fieldKeysWithTop
+    val editablePart = visibleEditablePositions
+      .sortedWith(compareBy({ it.second }, { it.first }))
       .take(20)
-      .joinToString("|") { (key, top) -> "$key@${top / 8}" }
-    val textPart = nonEditableTexts
-      .take(12)
-      .joinToString("|") { it.trim().take(32) }
-    return "F:$fieldPart;;T:$textPart"
+      .joinToString("|") { (childIndex, top) -> "$childIndex@${top / 8}" }
+    val textPart = visibleTextsWithTop
+      .sortedBy { it.second }
+      .take(20)
+      .joinToString("|") { (text, top) -> "${text.trim().take(32)}@${top / 8}" }
+    return "E:$editablePart;;T:$textPart"
   }
 
   fun evaluateProgress(

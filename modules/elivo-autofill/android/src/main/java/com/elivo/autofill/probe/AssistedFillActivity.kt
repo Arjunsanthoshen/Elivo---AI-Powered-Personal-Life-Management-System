@@ -44,6 +44,7 @@ class AssistedFillActivity : FragmentActivity() {
     const val EXTRA_ERROR_MESSAGE = "elivo.extra.ASSISTED_FILL_ERROR_MESSAGE"
     const val EXTRA_SUMMARY_TITLE = "elivo.extra.ASSISTED_FILL_SUMMARY_TITLE"
     const val EXTRA_COLLAPSE_ONLY = "elivo.extra.ASSISTED_FILL_COLLAPSE_ONLY"
+    const val EXTRA_AUTH_ONLY = "elivo.extra.ASSISTED_FILL_AUTH_ONLY"
   }
 
   private var isCollapseOnly = false
@@ -80,6 +81,13 @@ class AssistedFillActivity : FragmentActivity() {
     }
     sessionId = id
     preview = current
+
+    if (intent.getBooleanExtra(EXTRA_AUTH_ONLY, false)) {
+      // Biometric-only prompt for protected identity fields (no ordinary-field preview screen).
+      setContentView(View(this))
+      authenticateForSensitiveFollowUp(id, current)
+      return
+    }
 
     // Pre-select only ordinary ready items when direct filling is allowed.
     for (item in current.items) {
@@ -592,6 +600,80 @@ class AssistedFillActivity : FragmentActivity() {
     prompt.authenticate(builder.build())
   }
 
+  private fun authenticateForSensitiveFollowUp(sessionId: String, current: AssistedFillPreview) {
+    val pending = AssistedFillCoordinator.getPendingSensitiveFollowUp(sessionId)
+    val expectedUserId = current.expectedUserId
+    val finishWithSkippedSummary = {
+      val summary = AutoScrollSummary(
+        filled = pending?.carriedFilled ?: 0,
+        skipped = pending?.carriedSkipped ?: 0,
+        failed = pending?.carriedFailed ?: 0,
+        sensitiveSkipped = pending?.carriedSensitiveSkipped ?: 0,
+        scrollSteps = pending?.carriedScrollSteps ?: 0,
+        stopReason = "auth_cancelled_or_unavailable",
+      )
+      AssistedFillCoordinator.clearSession()
+      setContentView(buildNoticeView("Elivo Autofill Summary", summary.formatUserMessage()))
+    }
+    if (pending == null || expectedUserId == null) {
+      finishWithSkippedSummary()
+      return
+    }
+    val biometricManager = BiometricManager.from(this)
+    val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    } else {
+      BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    }
+    if (biometricManager.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+      finishWithSkippedSummary()
+      return
+    }
+
+    val prompt = BiometricPrompt(
+      this,
+      ContextCompat.getMainExecutor(this),
+      object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+          val service = ElivoAccessibilityProbeService.getActiveInstance()
+          val snapshot = AutofillCryptoStore.loadSensitiveSnapshot(this@AssistedFillActivity)
+          if (service == null || snapshot == null || snapshot.userId != expectedUserId) {
+            finishWithSkippedSummary()
+            return
+          }
+          val unlocked = mutableMapOf<String, Pair<String, String>>()
+          for (record in snapshot.fields) {
+            unlocked.putIfAbsent(record.canonicalField, record.label to record.value)
+          }
+          val followUpRun = AssistedFillCoordinator.beginSensitiveFollowUpRun(sessionId, unlocked)
+          unlocked.clear()
+          if (followUpRun != null && service.startAutoScrollTraversal(applicationContext, followUpRun)) {
+            isAutoScrollHandoff = true
+            disableActivityTransitions()
+            finish()
+            return
+          }
+          finishWithSkippedSummary()
+        }
+
+        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+          finishWithSkippedSummary()
+        }
+      },
+    )
+
+    val builder = BiometricPrompt.PromptInfo.Builder()
+      .setTitle("Verify your identity")
+      .setSubtitle("Unlock ${pending.lockedSensitiveFieldKeys.size} protected identity field(s) to autofill")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      builder.setAllowedAuthenticators(authenticators)
+    } else {
+      @Suppress("DEPRECATION")
+      builder.setDeviceCredentialAllowed(true)
+    }
+    prompt.authenticate(builder.build())
+  }
+
   private fun copyApprovedValue(label: String, value: String, sensitive: Boolean) {
     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     val clip = ClipData.newPlainText(label, value)
@@ -626,34 +708,23 @@ class AssistedFillActivity : FragmentActivity() {
     }
 
     val shouldAutoScroll = autoScrollCheckbox?.isChecked == true && current.optOutStatus == OptOutStatus.ALLOWED
-    if (approved.isEmpty() && !shouldAutoScroll) {
-      showFeedback("Select at least one eligible field to fill.")
-      return
-    }
-
-    val results = if (approved.isNotEmpty()) {
-      AssistedFillCoordinator.executeConfirmedFill(id, service, approved)
-    } else {
-      emptyList()
-    }
-    val filled = results.count { it.outcome == FieldFillOutcome.FILLED }
-    val failed = results.size - filled
-    val initialSensitiveSkipped = current.items.count {
-      it.isSensitive &&
-        it.status == CandidateStatus.LOCKED_REQUIRES_AUTH &&
-        !unlockedSensitiveValues.containsKey(it.canonicalField)
-    }
-    val initialSkipped = current.items.size - results.size
-
     if (shouldAutoScroll) {
-      val processedLabels = current.items.map { it.detectedLabel }.toSet()
+      // Hand off to Chrome BEFORE running ACTION_SET_TEXT so the initial viewport
+      // fills directly on the foregrounded Chrome form (no translucent overlay blocking focus).
+      val uncheckedLabels = current.items
+        .filter {
+          it.inputId !in selectedInputIds && (
+            it.status == CandidateStatus.READY ||
+              (it.status == CandidateStatus.LOCKED_REQUIRES_AUTH &&
+                it.canonicalField != null &&
+                unlockedSensitiveValues.containsKey(it.canonicalField))
+            )
+        }
+        .map { it.detectedLabel }
+        .toSet()
       val run = AssistedFillCoordinator.beginAutoScrollRun(
         sessionId = id,
-        initialFilled = filled,
-        initialSkipped = initialSkipped,
-        initialFailed = failed,
-        initialSensitiveSkipped = initialSensitiveSkipped,
-        processedLabels = processedLabels,
+        userSkippedLabels = uncheckedLabels,
         unlockedSensitiveValues = unlockedSensitiveValues,
       )
       if (run != null && service.startAutoScrollTraversal(applicationContext, run)) {
@@ -664,10 +735,18 @@ class AssistedFillActivity : FragmentActivity() {
         finish()
         return
       }
-      showFeedback("Could not start auto-scroll (session expired). Filled $filled of ${results.size} visible field(s).")
+      showFeedback("Could not start auto-scroll (session expired).")
       return
     }
 
+    if (approved.isEmpty()) {
+      showFeedback("Select at least one eligible field to fill.")
+      return
+    }
+
+    val results = AssistedFillCoordinator.executeConfirmedFill(id, service, approved)
+    val filled = results.count { it.outcome == FieldFillOutcome.FILLED }
+    val failed = results.size - filled
     showFeedback("Filled $filled of ${results.size} field(s)." + if (failed > 0) " $failed could not be filled." else "")
     fillButton?.isEnabled = false
   }

@@ -27,6 +27,13 @@ class ElivoFormFillTileService : TileService() {
     internal const val MSG_SERVICE_RECONNECTING =
       "Elivo Accessibility Probe is enabled in Android Settings, but is currently reconnecting. Wait a moment and try again, or toggle it off and on if this persists."
 
+    internal const val MSG_URL_BAR_HIDDEN =
+      "Chrome's address bar is hidden or being edited. Scroll slightly up to reveal the URL, then tap Fill with Elivo."
+    internal const val MSG_NOT_GOOGLE_FORMS =
+      "Elivo Assisted Fill only runs on verified Google Forms pages (docs.google.com/forms/...). Direct filling is blocked on this page to respect site opt-out rules."
+    internal const val MSG_NO_CHROME_FORM =
+      "No active Chrome form detected. Open a Google Form in Chrome and try again."
+
     internal fun resolveUnavailableMessage(enabledInSystem: Boolean): String {
       return if (enabledInSystem) MSG_SERVICE_RECONNECTING else MSG_SERVICE_DISABLED
     }
@@ -58,24 +65,16 @@ class ElivoFormFillTileService : TileService() {
         LOG_TAG,
         "Tile onClick: no active connected instance (enabledInSystem=$enabledInSystem); launching notice activity",
       )
-      val noticeIntent = Intent(this, AssistedFillActivity::class.java).apply {
-        setPackage(packageName)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        putExtra(
-          AssistedFillActivity.EXTRA_ERROR_MESSAGE,
-          resolveUnavailableMessage(enabledInSystem),
-        )
-      }
-      launchNoticeActivity(noticeIntent)
+      launchNoticeMessage(resolveUnavailableMessage(enabledInSystem))
       return
     }
 
     if (isLocked) {
-      Log.w(LOG_TAG, "Tile onClick: device is locked; refusing direct fill")
+      Log.w(LOG_TAG, "Tile onClick: device is locked; refusing assisted fill")
       return
     }
 
-    Log.i(LOG_TAG, "Tile onClick: requesting direct Chrome fill")
+    Log.i(LOG_TAG, "Tile onClick: starting direct automatic Chrome fill")
     try {
       val dismissed = service.requestDirectFillFromTile(applicationContext)
       if (!dismissed) {
@@ -92,8 +91,17 @@ class ElivoFormFillTileService : TileService() {
         launchNoticeActivity(collapseIntent)
       }
     } catch (error: Exception) {
-      Log.e(LOG_TAG, "Tile onClick: requestDirectFillFromTile failed", error)
+      Log.e(LOG_TAG, "Tile onClick: direct automatic fill failed", error)
     }
+  }
+
+  private fun launchNoticeMessage(message: String) {
+    val noticeIntent = Intent(this, AssistedFillActivity::class.java).apply {
+      setPackage(packageName)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      putExtra(AssistedFillActivity.EXTRA_ERROR_MESSAGE, message)
+    }
+    launchNoticeActivity(noticeIntent)
   }
 
   private fun launchNoticeActivity(intent: Intent) {

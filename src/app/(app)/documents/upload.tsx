@@ -98,26 +98,9 @@ export default function Upload() {
         return;
       }
       const initialTitle = file.name.trim().slice(0, 200) || 'Document';
-      if (typeof __DEV__ !== 'undefined' && __DEV__) {
-        console.log('[upload-diag] upload_start', { mimeType: file.mimeType, byteLength: bytes.byteLength, hasFamilyProfile: !!params.familyProfileId });
-      }
       const uploaded = await upload({ title: initialTitle, mimeType: file.mimeType, familyProfileId: params.familyProfileId }, bytes);
-      if (typeof __DEV__ !== 'undefined' && __DEV__) {
-        console.log('[upload-diag] upload_complete', { documentId: uploaded.id });
-      }
       router.replace({ pathname: '/documents/review', params: { id: uploaded.id, autoSkip: '1' } });
     } catch (err) {
-      if (typeof __DEV__ !== 'undefined' && __DEV__) {
-        const record = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
-        console.warn('[upload-diag] upload_failed', {
-          name: err instanceof Error ? err.name : typeof err,
-          message: err instanceof Error ? err.message : String(err),
-          code: record.code,
-          status: record.status,
-          statusCode: record.statusCode,
-          displayMessage: err instanceof DuplicateDocumentError ? 'duplicate' : uploadErrorMessage(err),
-        });
-      }
       if (err instanceof DuplicateDocumentError) setDuplicateId(err.file.id);
       else setError(uploadErrorMessage(err));
     } finally {

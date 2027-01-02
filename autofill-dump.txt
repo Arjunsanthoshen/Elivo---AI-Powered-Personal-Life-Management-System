@@ -1,0 +1,176 @@
+sDebug: false sVerbose: false
+Flags: mPccClassificationEnabled=false;mPccPreferProviderOverPcc=true;mPccUseFallbackDetection=true;mPccProviderHints=
+;mAutofillCredmanIntegrationEnabled=true
+Debug: false Verbose: false
+Package policy flags: 36
+2 supported users: [0, 999]
+Name resolver: SecureSettingsServiceNamer: prop=autofill_service
+    0: defaultService=com.elivo.app/com.elivo.autofill.ElivoAutofillService
+    999: defaultService=null
+Users disabled by restriction: {0=false, 999=false}
+Allow instant service: false
+Settings property: autofill_service
+Cached services: 1
+Service at 0: 
+    User: 0
+    Service Label: Elivo Autofill
+    Target SDK: 36
+    Name resolver: defaultService=com.elivo.app/com.elivo.autofill.ElivoAutofillService
+    Disabled by UserManager: false
+    Setup complete: true
+    Service UID: 10503
+
+    UID: 10503
+    Autofill Service Info: 
+      Component: ComponentInfo{com.elivo.app/com.elivo.autofill.ElivoAutofillService}
+      Settings: com.elivo.app.MainActivity
+      Passwords activity: null
+      Compat packages: null
+      Inline Suggestions Enabled: false
+    Default component: com.google.android.gms/.autofill.service.AutofillService
+
+    mAugmentedAutofillName: 
+      defaultName=com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService (enabled)
+
+    RemoteAugmentedAutofillService: 
+      ServiceConnector:
+        Intent { act=android.service.autofill.augmented.AugmentedAutofillService xflg=0x4 cmp=com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService }
+        userId: 0
+        State: Bound
+        Pending jobs: 0
+        Unfinished async jobs: 0
+    RemoteAugmentedAutofillServiceInfo: ServiceInfo{8234786 com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService}
+
+    mFieldClassificationService for system detection
+      Default component: 
+      defaultName=null (enabled)
+
+    mRemoteFieldClassificationService: null
+    mRemoteFieldClassificationServiceInfo: null
+
+    Field classification enabled: true
+    Compat pkgs: N/A
+    Inline Suggestions Enabled: false
+    Last prune: 1798871160575
+    1 sessions:
+    #1
+      id: 1274303922
+      uid: 10329
+      taskId: 2430
+      flags: 0
+      displayId: 0
+      state: STATE_ACTIVE
+      mComponentName: ComponentInfo{com.whatsapp/com.whatsapp.Conversation}
+      mActivityToken: Token{60494a7 ActivityRecord{258644326 u0 com.whatsapp/.Conversation t2430}}
+      mStartTime: 1560184768
+      Time to show UI: N/A
+      mSessionLogs: 1
+        #0: req=7582, log=CAT=907, TYPE=SUCCESS(10), PKG=com.whatsapp, SERVICE=com.elivo.app, ORDINAL=1, NUM_DATASETS=-1
+      mResponses: null
+      mCurrentViewId: null
+      mDestroyed: false
+      mShowingSaveUi: false
+      mPendingSaveUi: null
+      mViewStates size: 1
+      ViewState at #0
+        id:1073741824@1274303922
+        state:STARTED_SESSION
+        is primary credential:false
+        currentValue:android.view.autofill.AutofillValue@1
+      mContexts:         android.service.autofill.FillContext@e747847AssistStructure dumped at logcat)
+      mHasCallback: false
+      mCompatMode: false
+      mUrlBar: N/A
+      mSaveOnAllViewsInvisible: false
+      mSelectedDatasetIds: null
+      number augmented requests: 1
+      mAugmentedAutofillableIds: [1073741824@1274303922]
+      ServiceConnector:
+        Intent { act=android.service.autofill.AutofillService xflg=0x4 cmp=com.elivo.app/com.elivo.autofill.ElivoAutofillService }
+        userId: 0
+        State: Unbound
+        Pending jobs: 0
+        Unfinished async jobs: 0
+    Clients: 
+      callbacks: 3
+      killed: false
+      broadcasts count: -1
+    No event on last fill response
+    User data: N/A
+    Field Classification strategy: 
+      User ID: 0
+      Queued commands: N/A
+      Implementation: com.google.android.ext.services/android.ext.services.autofill.AutofillFieldClassificationServiceImpl
+      Available algorithms: [EDIT_DISTANCE, EXACT_MATCH, CREDIT_CARD]
+      Default algorithm: EDIT_DISTANCE
+
+FrameworkResourcesServiceNamer: resId=17040012, numberTemps=0, enabledDefaults=0
+Max partitions per session: 10
+Max visible datasets: 0
+User data constraints: 
+  maxUserDataSize: 50
+  maxFieldClassificationIdsSize: 10
+  maxCategoryCount: 20
+  minValueLength: 3
+  maxValueLength: 100
+Autofill UI
+  Night mode: true
+  showsFillUi: false
+  showsSaveUi: false
+  showsFillDialog: false
+Autofill Compat State: N/A
+from device config: com.brave.browser[url_bar]:com.brave.browser_beta[url_bar]:com.brave.browser_nightly[url_bar]:com.microsoft.emmx[url_bar]:com.microsoft.emmx.beta[url_bar]:com.microsoft.emmx.canary[url_bar]:com.microsoft.emmx.dev[url_bar]:com.opera.browser[url_field]:com.opera.browser.beta[url_bar]:com.opera.mini.native[url_bar]:com.opera.mini.native.beta[url_bar]:com.sec.android.app.sbrowser[location_bar_edit_text]:com.sec.android.app.sbrowser.beta[location_bar_edit_text]:org.mozilla.fennec_aurora[url_bar]:org.mozilla.firefox[url_bar]:org.mozilla.firefox_beta[url_bar]
+Smart Suggestion modes: SYSTEM
+Augmented Service Idle Unbind Timeout: 0
+Augmented Service Request Timeout: 5000
+
+Requests history:
+
+2027-01-02T11:56:08.206959 - aug:id=1930616235 u=10180 m=1 a=com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity f=5:i65538@1930616235 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=false i=null
+2027-01-02T11:56:08.165835 - id=1930616235 uid=10180 a={com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity} s=com.elivo.app u=0 i=5:i65538 b=Rect(100, 1095 - 1118, 1228) hc=true f=128 aa=false
+2027-01-02T11:56:04.621285 - aug:id=1227894703 u=10180 m=1 a=com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity f=5:i65537@1227894703 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=false i=null
+2027-01-02T11:56:04.588178 - id=1227894703 uid=10180 a={com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity} s=com.elivo.app u=0 i=5:i65537 b=Rect(100, 1381 - 1118, 1514) hc=true f=128 aa=false
+2027-01-02T11:56:00.633212 - aug:id=1588203282 u=10180 m=1 a=com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity f=5:i65536@1588203282 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=false i=null
+2027-01-02T11:56:00.582485 - id=1588203282 uid=10180 a={com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity} s=com.elivo.app u=0 i=5:i65536 b=Rect(100, 936 - 1118, 1069) hc=true f=0 aa=false
+2027-01-02T11:54:55.724109 - aug:id=1274303922 u=10329 m=1 a=com.whatsapp/.Conversation f=1073741824@1274303922 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=true i=true
+2027-01-02T11:54:54.240508 - id=1274303922 uid=10329 a={com.whatsapp/com.whatsapp.Conversation} s=com.elivo.app u=0 i=1073741824 b=null hc=false f=0 aa=false
+2027-01-02T11:37:17.232893 - aug:id=221494004 u=10180 m=1 a=com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity f=0:i65537@221494004 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=false i=null
+2027-01-02T11:37:17.189839 - id=221494004 uid=10180 a={com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity} s=com.elivo.app u=0 i=0:i65537 b=Rect(143, 1095 - 1075, 1170) hc=true f=128 aa=false
+2027-01-02T11:34:52.908369 - aug:id=1790313928 u=10180 m=1 a=com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity f=0:i65536@1790313928 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=false i=null
+2027-01-02T11:34:52.807675 - id=1790313928 uid=10180 a={com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity} s=com.elivo.app u=0 i=0:i65536 b=Rect(143, 1927 - 1075, 2002) hc=true f=0 aa=false
+2027-01-02T11:20:44.137078 - aug:id=689455394 u=10329 m=1 a=com.whatsapp/.Conversation f=1073741824@689455394 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=true i=true
+2027-01-02T11:20:44.117383 - id=689455394 uid=10329 a={com.whatsapp/com.whatsapp.Conversation} s=com.elivo.app u=0 i=1073741824 b=null hc=false f=0 aa=false
+2027-01-02T11:20:44.021907 - aug:id=459938324 u=10329 m=1 a=com.whatsapp/.Conversation f=1073741824@459938324 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=true i=true
+2027-01-02T11:20:43.979012 - id=459938324 uid=10329 a={com.whatsapp/com.whatsapp.Conversation} s=com.elivo.app u=0 i=1073741824 b=null hc=false f=0 aa=false
+2027-01-02T11:20:27.318119 - aug:id=1462884223 u=10329 m=1 a=com.whatsapp/.Conversation f=1073741824@1462884223 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=true i=true
+2027-01-02T11:20:27.290732 - id=1462884223 uid=10329 a={com.whatsapp/com.whatsapp.Conversation} s=com.elivo.app u=0 i=1073741824 b=null hc=false f=0 aa=false
+2027-01-02T11:20:26.869500 - aug:id=1367638455 u=10329 m=1 a=com.whatsapp/.Conversation f=1073741824@1367638455 s=ComponentInfo{com.google.android.as/com.google.android.apps.miphone.aiai.app.AiAiAugmentedAutofillService} w=true i=true
+2027-01-02T11:20:26.841720 - id=1367638455 uid=10329 a={com.whatsapp/com.whatsapp.Conversation} s=com.elivo.app u=0 i=1073741824 b=null hc=false f=0 aa=false
+
+UI latency history:
+
+2027-01-02T10:35:30.556841 - id=1886947473 app=Token{88733b ActivityRecord{123884396 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity t2421}} svc=com.elivo.app latency=+208ms
+2027-01-01T23:14:28.118443 - id=1132814071 app=Token{b188483 ActivityRecord{48861185 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity t2358}} svc=com.elivo.app latency=+196ms
+2027-01-01T22:07:26.744930 - id=1311841660 app=Token{b188483 ActivityRecord{48861185 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity t2358}} svc=com.elivo.app latency=+9s585ms
+2027-01-01T21:49:22.026143 - id=130492788 app=Token{b188483 ActivityRecord{48861185 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity t2358}} svc=com.elivo.app latency=+112ms
+2027-01-01T21:47:39.797872 - id=1134271226 app=Token{b188483 ActivityRecord{48861185 u0 com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity t2358}} svc=com.elivo.app latency=+217ms
+2027-01-01T21:13:29.284579 - id=2026099970 app=Token{9cfabf2 ActivityRecord{69402470 u0 com.android.chrome/com.google.android.apps.chrome.Main t2353}} svc=com.elivo.app latency=+84ms
+2027-01-01T21:13:16.104370 - id=603991587 app=Token{9cfabf2 ActivityRecord{69402470 u0 com.android.chrome/com.google.android.apps.chrome.Main t2353}} svc=com.elivo.app latency=+5s739ms
+2027-01-01T20:20:43.672313 - id=2073529440 app=Token{ccc81b4 ActivityRecord{255425697 u0 com.android.chrome/com.google.android.apps.chrome.Main t2331}} svc=com.elivo.app latency=+111ms
+2027-01-01T20:19:02.390120 - id=1934427427 app=Token{9737682 ActivityRecord{4997366 u0 com.android.chrome/com.google.android.apps.chrome.Main t2311}} svc=com.elivo.app latency=+126ms
+
+WTF history:
+
+Augmented Autofill State: 
+  State: 1 services
+    Whitelist for userId 0: 9 packages
+      0.com.google.android.apps.testing.personalcontextapp: (whole package)
+      1.com.google.android.apps.miphone.aiai.translate.testapps.chatapp: (whole package)
+      2.com.whatsapp: (whole package)
+      3.jp.naver.line.android: (whole package)
+      4.com.google.android.apps.messaging: (whole package)
+      5.com.instagram.android: (whole package)
+      6.org.thoughtcrime.securesms: (whole package)
+      7.com.google.android.apps.maps: (whole package)
+      8.com.google.android.apps.miphone.aiai.autofill.testapps.autofillapp: (whole package)
+  Service packages: {0=com.google.android.as, 999=com.google.android.as}

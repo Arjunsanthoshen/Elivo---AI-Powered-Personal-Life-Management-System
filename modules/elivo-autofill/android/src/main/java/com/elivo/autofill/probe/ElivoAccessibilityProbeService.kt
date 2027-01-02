@@ -2,6 +2,10 @@ package com.elivo.autofill.probe
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -42,6 +46,8 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
     private const val CONTENT_THROTTLE_MS = 2500L
     private const val PENDING_FILL_TTL_MS = 4000L
     private const val PENDING_FILL_RETRY_INTERVAL_MS = 250L
+    private const val SUMMARY_CHANNEL_ID = "elivo-assisted-fill-summary"
+    private const val SUMMARY_NOTIFICATION_ID = 41088
 
     @Volatile
     private var activeRef: WeakReference<ElivoAccessibilityProbeService>? = null
@@ -163,6 +169,8 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
     val liveNodesByInputId: Map<Int, AccessibilityNodeInfo>,
     val urlBarCheck: AutofillFieldMatcher.GoogleFormsUrlCheck =
       AutofillFieldMatcher.GoogleFormsUrlCheck.UNKNOWN,
+    val visibleEditablePositions: List<Pair<Int, Int>> = emptyList(),
+    val visibleTextsWithTop: List<Pair<String, Int>> = emptyList(),
   )
 
   private var dumpCounter = 0
@@ -436,7 +444,7 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
 
   override fun onUnbind(intent: Intent?): Boolean {
     clearPendingDirectFill()
-    cancelActiveAutoScroll()
+    cancelActiveAutoScroll(appContext = applicationContext, reason = "service_unbound")
     val wasActive = unregisterActiveInstance(this)
     if (wasActive) {
       AssistedFillCoordinator.clearSession()
@@ -450,7 +458,7 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
 
   override fun onDestroy() {
     clearPendingDirectFill()
-    cancelActiveAutoScroll()
+    cancelActiveAutoScroll(appContext = applicationContext, reason = "service_destroyed")
     val wasActive = unregisterActiveInstance(this)
     if (wasActive) {
       AssistedFillCoordinator.clearSession()
@@ -527,6 +535,12 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
         LOG_TAG,
         "directFill: pending request expired while waiting for Chrome (token=$token lastActivePkg=$lastPkg)",
       )
+      notifyDirectFillMessage(
+        appContext,
+        "Elivo Assisted Autofill",
+        "Could not return to Chrome in time. Open the Google Form and tap Fill with Elivo again.",
+        logContext = "pending_expired",
+      )
       return
     }
     if (!pendingFillTracker.isActive(now, token)) {
@@ -580,27 +594,82 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
       return
     }
 
-    val capture = captureActiveChromeForm()
-    if (capture == null) {
-      Log.w(LOG_TAG, "directFill: aborted (trigger=$trigger reason=no_chrome_window)")
-      return
-    }
-    try {
-      val summary = AssistedFillCoordinator.executeDirectFill(appContext, this, capture)
-      Log.i(
-        LOG_TAG,
-        "directFill: complete trigger=$trigger optOutStatus=${summary.optOutStatus} " +
-          "urlCheck=${capture.urlBarCheck} " +
-          "totalMapped=${summary.totalMapped} ordinaryEligible=${summary.ordinaryEligible} " +
-          "filled=${summary.filled} failed=${summary.failed} unsupported=${summary.unsupported} " +
-          "missingOrDisabled=${summary.missingOrDisabled} sensitiveSkipped=${summary.sensitiveSkipped} " +
-          "skippedOther=${summary.skippedOther}",
-      )
-    } finally {
-      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        @Suppress("DEPRECATION")
-        capture.liveNodesByInputId.values.forEach { runCatching { it.recycle() } }
+    when (val result = AssistedFillCoordinator.captureSession(appContext, this)) {
+      is AssistedFillCoordinator.SessionCaptureResult.Created -> {
+        val run = AssistedFillCoordinator.beginAutoScrollRun(
+          sessionId = result.preview.sessionId,
+          userSkippedLabels = emptySet(),
+          unlockedSensitiveValues = emptyMap(),
+        )
+        if (run != null && startAutoScrollTraversal(appContext, run, initialDelayMs = 50L)) {
+          Log.i(
+            LOG_TAG,
+            "directFill: started automatic fill+scroll trigger=$trigger items=${result.preview.items.size}",
+          )
+        } else {
+          AssistedFillCoordinator.clearSession()
+          Log.w(LOG_TAG, "directFill: aborted (trigger=$trigger reason=could_not_start_auto_scroll)")
+          notifyDirectFillMessage(
+            appContext,
+            "Elivo Assisted Autofill",
+            "Could not start automatic filling (session expired). Please try again.",
+            logContext = "auto_scroll_start_failed",
+          )
+        }
       }
+      AssistedFillCoordinator.SessionCaptureResult.UrlBarUnavailable -> {
+        Log.w(LOG_TAG, "directFill: aborted (trigger=$trigger reason=url_bar_unavailable)")
+        notifyDirectFillMessage(
+          appContext,
+          "Elivo Assisted Autofill",
+          ElivoFormFillTileService.MSG_URL_BAR_HIDDEN,
+          logContext = "url_bar_notice",
+        )
+      }
+      AssistedFillCoordinator.SessionCaptureResult.NotGoogleFormsPage -> {
+        Log.w(LOG_TAG, "directFill: aborted (trigger=$trigger reason=not_google_forms)")
+        notifyDirectFillMessage(
+          appContext,
+          "Elivo Assisted Autofill",
+          ElivoFormFillTileService.MSG_NOT_GOOGLE_FORMS,
+          logContext = "non_forms_notice",
+        )
+      }
+      AssistedFillCoordinator.SessionCaptureResult.NoChromeWindow -> {
+        Log.w(LOG_TAG, "directFill: aborted (trigger=$trigger reason=no_chrome_window)")
+        notifyDirectFillMessage(
+          appContext,
+          "Elivo Assisted Autofill",
+          ElivoFormFillTileService.MSG_NO_CHROME_FORM,
+          logContext = "no_chrome_notice",
+        )
+      }
+    }
+  }
+
+  private fun notifyDirectFillMessage(
+    appContext: Context,
+    title: String,
+    message: String,
+    logContext: String,
+  ) {
+    val noticeIntent = Intent(appContext, AssistedFillActivity::class.java).apply {
+      setPackage(appContext.packageName)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      putExtra(AssistedFillActivity.EXTRA_SUMMARY_TITLE, title)
+      putExtra(AssistedFillActivity.EXTRA_ERROR_MESSAGE, message)
+    }
+    val launched = launchAssistedActivity(appContext, noticeIntent, logContext = logContext)
+    postSummaryNotificationFallback(appContext, noticeIntent, title, message, launched)
+  }
+
+  private fun launchAssistedActivity(appContext: Context, intent: Intent, logContext: String): Boolean {
+    return try {
+      appContext.startActivity(intent)
+      true
+    } catch (error: Exception) {
+      Log.e(LOG_TAG, "assistedFill: startActivity failed (context=$logContext)", error)
+      false
     }
   }
 
@@ -698,11 +767,33 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
       val nonEditableWebViewTexts = stats.snapshots
         .filter { it.insideWebView && !it.isEditable && !it.isPassword && it.safeText.isNotEmpty() }
         .map { it.safeText }
+      val visibleEditablePositions = stats.snapshots
+        .filter {
+          it.insideWebView &&
+            it.isEditable &&
+            !it.isPassword &&
+            it.isVisible &&
+            it.hasPositiveArea &&
+            !it.viewId.startsWith("com.android.chrome:id/")
+        }
+        .map { it.childIndex to it.top }
+      val visibleTextsWithTop = stats.snapshots
+        .filter {
+          it.insideWebView &&
+            !it.isEditable &&
+            !it.isPassword &&
+            it.isVisible &&
+            it.hasPositiveArea &&
+            it.safeText.isNotEmpty() &&
+            !it.viewId.startsWith("com.android.chrome:id/")
+        }
+        .map { it.safeText to it.top }
 
       val urlBarCheck = inspectChromeUrlBar(root)
       Log.i(
         LOG_TAG,
-        "capture: nodes=${stats.totalNodes} mappedFields=${mappedFields.size} " +
+        "capture: nodes=${stats.totalNodes} visibleEditables=${visibleEditablePositions.size} " +
+          "visibleTexts=${visibleTextsWithTop.size} mappedFields=${mappedFields.size} " +
           "urlCheck=$urlBarCheck source=$source",
       )
       return ChromeFormCapture(
@@ -710,6 +801,8 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
         nonEditableWebViewTexts = nonEditableWebViewTexts,
         liveNodesByInputId = liveNodes,
         urlBarCheck = urlBarCheck,
+        visibleEditablePositions = visibleEditablePositions,
+        visibleTextsWithTop = visibleTextsWithTop,
       )
     } finally {
       for ((id, node) in rawNodesById) {
@@ -863,6 +956,7 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
   internal fun startAutoScrollTraversal(
     appContext: Context,
     run: AssistedFillCoordinator.AutoScrollRun,
+    initialDelayMs: Long = AutoScrollProgressPolicy.SCROLL_INITIAL_DELAY_MS,
   ): Boolean {
     cancelActiveAutoScroll()
     if (!AssistedFillCoordinator.isSessionValidForAutoScroll(run.sessionId)) {
@@ -870,8 +964,8 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
       return false
     }
     activeAutoScrollRun = run
-    Log.i(LOG_TAG, "autoScroll: started (token=${run.runToken})")
-    scheduleAutoScrollStep(appContext, run, AutoScrollProgressPolicy.SCROLL_INITIAL_DELAY_MS, waitTicks = 0)
+    Log.i(LOG_TAG, "autoScroll: started (token=${run.runToken} initialDelayMs=$initialDelayMs)")
+    scheduleAutoScrollStep(appContext, run, initialDelayMs, waitTicks = 0)
     return true
   }
 
@@ -889,14 +983,36 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
     mainHandler.postDelayed(runnable, delayMs)
   }
 
-  private fun cancelActiveAutoScroll() {
+  private fun cancelActiveAutoScroll(appContext: Context? = null, reason: String = "cancelled") {
     autoScrollRunnable?.let { mainHandler.removeCallbacks(it) }
     autoScrollRunnable = null
     val previous = activeAutoScrollRun
     activeAutoScrollRun = null
     if (previous != null) {
+      previous.waitingForScrollSettle = false
       previous.cancelled = true
       previous.clearSecrets()
+      Log.w(
+        LOG_TAG,
+        "autoScroll: cancelled reason=$reason steps=${previous.scrollSteps} " +
+          "filled=${previous.filled} skipped=${previous.skipped} failed=${previous.failed}",
+      )
+      if (appContext != null) {
+        val summary = previous.toSummary(reason)
+        val intent = Intent(appContext, AssistedFillActivity::class.java).apply {
+          setPackage(appContext.packageName)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+          putExtra(AssistedFillActivity.EXTRA_SUMMARY_TITLE, "Elivo Autofill Stopped")
+          putExtra(AssistedFillActivity.EXTRA_ERROR_MESSAGE, summary.formatUserMessage())
+        }
+        postSummaryNotificationFallback(
+          appContext,
+          intent,
+          "Elivo Autofill Stopped",
+          summary.formatUserMessage(),
+          launchedActivity = false,
+        )
+      }
     }
   }
 
@@ -906,6 +1022,7 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
     waitTicks: Int,
   ) {
     if (activeAutoScrollRun !== run || run.cancelled) return
+    run.waitingForScrollSettle = false
     if (!AssistedFillCoordinator.isSessionValidForAutoScroll(run.sessionId)) {
       finishAutoScroll(appContext, run, "session_expired")
       return
@@ -944,10 +1061,8 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
         capture = capture,
       )
       currentSignature = AutoScrollProgressPolicy.computeViewportSignature(
-        fieldKeysWithTop = capture.mappedFields.map {
-          FormLabelToProfileMapper.normalizeFieldKey(it.label) to it.boundsTop
-        },
-        nonEditableTexts = capture.nonEditableWebViewTexts,
+        visibleEditablePositions = capture.visibleEditablePositions,
+        visibleTextsWithTop = capture.visibleTextsWithTop,
       )
     } finally {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -958,6 +1073,11 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
 
     if (stopReasonFromProcess != null) {
       finishAutoScroll(appContext, run, stopReasonFromProcess)
+      return
+    }
+    val targets = run.targetSensitiveFieldKeys
+    if (targets != null && targets.all { it in run.processedFieldKeys }) {
+      finishAutoScroll(appContext, run, "sensitive_complete")
       return
     }
 
@@ -980,7 +1100,7 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
       return
     }
 
-    val scrollResult = scrollChromeFormForward()
+    val scrollResult = scrollChromeForm(forward = run.scrollForward)
     if (scrollResult == null) {
       finishAutoScroll(appContext, run, "no_scrollable_container")
       return
@@ -991,22 +1111,39 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
     }
 
     run.scrollSteps++
+    run.waitingForScrollSettle = true
     Log.i(
       LOG_TAG,
-      "autoScroll: step=${run.scrollSteps} filled=${run.filled} skipped=${run.skipped} failed=${run.failed}",
+      "autoScroll: step=${run.scrollSteps} forward=${run.scrollForward} filled=${run.filled} " +
+        "skipped=${run.skipped} failed=${run.failed} noProgress=${run.noProgressCount}",
     )
-    scheduleAutoScrollStep(appContext, run, AutoScrollProgressPolicy.SCROLL_SETTLE_MS, waitTicks = 0)
+    // Bounded timeout fallback in case Chrome does not emit TYPE_VIEW_SCROLLED.
+    scheduleAutoScrollStep(appContext, run, AutoScrollProgressPolicy.SCROLL_EVENT_TIMEOUT_MS, waitTicks = 0)
   }
 
-  private fun scrollChromeFormForward(): Boolean? {
+  /**
+   * Selects the best scrollable node belonging to Chrome's WebView (never
+   * Chrome's toolbar/omnibox or unrelated UI):
+   *   tier 4: visible positive-area scrollable descendant inside WebView
+   *   tier 3: visible positive-area WebView
+   *   tier 2: visible positive-area non-Chrome-UI node inside WebView supporting the scroll action
+   *   tier 1: refreshed WebView fallback when Chrome transiently reports vis=false / zero bounds
+   */
+  private fun scrollChromeForm(forward: Boolean = true): Boolean? {
     val root = rootInActiveWindow ?: return null
     if (root.packageName?.toString() != TARGET_PACKAGE) {
       safeRecycle(root)
       return null
     }
+    val scrollActionId = if (forward) {
+      AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+    } else {
+      AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+    }
     var bestNode: AccessibilityNodeInfo? = null
-    var bestIsScrollable = false
+    var bestTier = -1
     var bestArea = -1L
+    var bestMeta = ""
     val toRecycle = mutableListOf<AccessibilityNodeInfo>()
 
     fun walk(node: AccessibilityNodeInfo, insideWebView: Boolean, depth: Int) {
@@ -1021,26 +1158,29 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
       val isChromeUi = viewId.startsWith("com.android.chrome:id/")
       var keep = false
 
-      if (inWeb && !isChromeUi && node.isVisibleToUser) {
-        val supportsForward = node.actionList.any {
-          it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-        }
-        if (supportsForward) {
+      if (inWeb && !isChromeUi) {
+        val supportsScroll = node.actionList.any { it.id == scrollActionId }
+        if (supportsScroll) {
           val rect = Rect()
           node.getBoundsInScreen(rect)
           val width = (rect.right - rect.left).coerceAtLeast(0).toLong()
           val height = (rect.bottom - rect.top).coerceAtLeast(0).toLong()
           val area = width * height
-          if (area > 0L) {
-            val prefersThis = (node.isScrollable && !bestIsScrollable) ||
-              (node.isScrollable == bestIsScrollable && area > bestArea)
-            if (prefersThis) {
-              bestNode?.let { safeRecycle(it) }
-              bestNode = node
-              bestIsScrollable = node.isScrollable
-              bestArea = area
-              keep = true
-            }
+          val visiblePositive = node.isVisibleToUser && area > 0L
+          val tier = when {
+            visiblePositive && !isWebView && node.isScrollable -> 4
+            visiblePositive && isWebView -> 3
+            visiblePositive -> 2
+            isWebView -> 1
+            else -> 0
+          }
+          if (tier > bestTier || (tier > 0 && tier == bestTier && area > bestArea)) {
+            bestNode?.let { safeRecycle(it) }
+            bestNode = node
+            bestTier = tier
+            bestArea = area
+            bestMeta = "cls=$cls tier=$tier forward=$forward isWebView=$isWebView isScrollable=${node.isScrollable} vis=${node.isVisibleToUser} area=$area"
+            keep = true
           }
         }
       }
@@ -1058,8 +1198,26 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
 
     return try {
       walk(root, insideWebView = false, depth = 0)
-      val target = bestNode ?: return null
-      target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+      val target = bestNode
+      if (target == null || bestTier <= 0) {
+        Log.w(LOG_TAG, "autoScroll: no scrollable WebView node found (forward=$forward)")
+        return null
+      }
+      if (bestTier == 1) {
+        // Revalidate transient vis=false/zero-bounds WebView before scrolling.
+        if (!target.refresh()) {
+          Log.w(LOG_TAG, "autoScroll: transient WebView refresh failed")
+          return null
+        }
+        val stillSupports = target.actionList.any { it.id == scrollActionId }
+        if (!stillSupports) {
+          Log.w(LOG_TAG, "autoScroll: refreshed WebView no longer supports scroll action (forward=$forward)")
+          return false
+        }
+      }
+      val ok = target.performAction(scrollActionId)
+      Log.i(LOG_TAG, "autoScroll: scroll attempt $bestMeta scrollOk=$ok")
+      ok
     } catch (_: Exception) {
       false
     } finally {
@@ -1078,11 +1236,53 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
       autoScrollRunnable = null
       activeAutoScrollRun = null
     }
+    run.waitingForScrollSettle = false
     run.cancelled = true
     run.clearSecrets()
+
+    // If pass 1 encountered enabled protected identity fields while locked,
+    // request BiometricPrompt directly (no ordinary-field preview screen!).
+    if (
+      !run.isSensitiveFollowUp &&
+      run.lockedSensitiveFieldKeys.isNotEmpty() &&
+      stopReason != "session_expired" &&
+      stopReason != "opt_out_blocked" &&
+      stopReason != "cancelled" &&
+      stopReason != "other_app_active" &&
+      AssistedFillCoordinator.storePendingSensitiveFollowUp(run.sessionId, run)
+    ) {
+      val authCount = run.lockedSensitiveFieldKeys.size
+      Log.i(
+        LOG_TAG,
+        "autoScroll: pass 1 complete; requesting biometric auth for $authCount protected field(s)",
+      )
+      val authIntent = Intent(appContext, AssistedFillActivity::class.java).apply {
+        setPackage(appContext.packageName)
+        addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+            Intent.FLAG_ACTIVITY_NO_ANIMATION,
+        )
+        putExtra(AssistedFillActivity.EXTRA_SESSION_ID, run.sessionId)
+        putExtra(AssistedFillActivity.EXTRA_AUTH_ONLY, true)
+      }
+      val launched = launchAssistedActivity(appContext, authIntent, logContext = "auth_only")
+      if (!launched) {
+        postSummaryNotificationFallback(
+          appContext,
+          authIntent,
+          "Protected Fields Require Unlock",
+          "Tap to authenticate and fill $authCount protected identity field(s).",
+          launchedActivity = false,
+        )
+      }
+      return
+    }
+
     AssistedFillCoordinator.clearSession()
 
     val summary = run.toSummary(stopReason)
+    val summaryText = summary.formatUserMessage()
     Log.i(
       LOG_TAG,
       "autoScroll: complete reason=$stopReason steps=${summary.scrollSteps} " +
@@ -1090,20 +1290,73 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
         "sensitiveSkipped=${summary.sensitiveSkipped}",
     )
 
+    val summaryIntent = Intent(appContext, AssistedFillActivity::class.java).apply {
+      setPackage(appContext.packageName)
+      addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK or
+          Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+          Intent.FLAG_ACTIVITY_NO_ANIMATION,
+      )
+      putExtra(AssistedFillActivity.EXTRA_SUMMARY_TITLE, "Elivo Autofill Summary")
+      putExtra(AssistedFillActivity.EXTRA_ERROR_MESSAGE, summaryText)
+    }
+    val launchedActivity = launchAssistedActivity(appContext, summaryIntent, logContext = "summary")
+    postSummaryNotificationFallback(
+      appContext,
+      summaryIntent,
+      "Elivo Autofill Summary",
+      summaryText,
+      launchedActivity,
+    )
+  }
+
+  /**
+   * Posts a lightweight local summary notification so Android 16 / HyperOS
+   * background activity launch restrictions never hide the final result.
+   * Contains counts and stop reason only (never profile values or URLs).
+   */
+  private fun postSummaryNotificationFallback(
+    appContext: Context,
+    tapIntent: Intent,
+    title: String,
+    bodyText: String,
+    launchedActivity: Boolean,
+  ) {
     try {
-      val summaryIntent = Intent(appContext, AssistedFillActivity::class.java).apply {
-        setPackage(appContext.packageName)
-        addFlags(
-          Intent.FLAG_ACTIVITY_NEW_TASK or
-            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-            Intent.FLAG_ACTIVITY_NO_ANIMATION,
+      val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      if (!manager.areNotificationsEnabled()) return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel = NotificationChannel(
+          SUMMARY_CHANNEL_ID,
+          "Elivo Assisted Fill Summary",
+          NotificationManager.IMPORTANCE_LOW,
         )
-        putExtra(AssistedFillActivity.EXTRA_SUMMARY_TITLE, "Elivo Autofill Summary")
-        putExtra(AssistedFillActivity.EXTRA_ERROR_MESSAGE, summary.formatUserMessage())
+        manager.createNotificationChannel(channel)
       }
-      appContext.startActivity(summaryIntent)
+      val pending = PendingIntent.getActivity(
+        appContext,
+        SUMMARY_NOTIFICATION_ID,
+        tapIntent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+      )
+      val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Notification.Builder(appContext, SUMMARY_CHANNEL_ID)
+      } else {
+        @Suppress("DEPRECATION")
+        Notification.Builder(appContext)
+      }
+      val notification = builder
+        .setSmallIcon(com.elivo.autofill.R.drawable.elivo_qs_tile_icon)
+        .setContentTitle(title)
+        .setContentText(bodyText.lineSequence().firstOrNull() ?: "Auto-scroll finished.")
+        .setStyle(Notification.BigTextStyle().bigText(bodyText))
+        .setContentIntent(pending)
+        .setAutoCancel(true)
+        .build()
+      manager.notify(SUMMARY_NOTIFICATION_ID, notification)
+      Log.i(LOG_TAG, "autoScroll: notification posted (activityLaunched=$launchedActivity)")
     } catch (error: Exception) {
-      Log.e(LOG_TAG, "autoScroll: failed to show summary dialog", error)
+      Log.w(LOG_TAG, "autoScroll: notification skipped", error)
     }
   }
 
@@ -1114,6 +1367,19 @@ class ElivoAccessibilityProbeService : AccessibilityService() {
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     if (event == null) return
     val eventPkg = event.packageName?.toString() ?: return
+    if (eventPkg == TARGET_PACKAGE && event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+      val run = activeAutoScrollRun
+      if (run != null && !run.cancelled && run.waitingForScrollSettle) {
+        run.waitingForScrollSettle = false
+        scheduleAutoScrollStep(
+          applicationContext,
+          run,
+          AutoScrollProgressPolicy.SCROLL_AFTER_EVENT_SETTLE_MS,
+          waitTicks = 0,
+        )
+        return
+      }
+    }
     if (hasActivePendingDirectFill()) {
       if (eventPkg == TARGET_PACKAGE) {
         val activeRoot = rootInActiveWindow

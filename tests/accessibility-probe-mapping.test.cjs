@@ -285,9 +285,9 @@ test('ElivoAccessibilityProbeService keeps read-only privacy guards and exact lo
   assert.equal((kt.match(/performGlobalAction\(/g) || []).length, 1);
   assert.match(kt, /performGlobalAction\(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE\)/);
   // performAction is allowed solely inside fillSingleNodeWithSetText (ACTION_SET_TEXT + optional ACTION_FOCUS retry)
-  // and scrollChromeFormForward (ACTION_SCROLL_FORWARD).
+  // and scrollChromeForm (ACTION_SCROLL_FORWARD / ACTION_SCROLL_BACKWARD).
   assert.match(kt, /fun fillSingleNodeWithSetText[\s\S]*node\.performAction\(AccessibilityNodeInfo\.ACTION_SET_TEXT/);
-  assert.match(kt, /fun scrollChromeFormForward[\s\S]*target\.performAction\(AccessibilityNodeInfo\.ACTION_SCROLL_FORWARD\)/);
+  assert.match(kt, /fun scrollChromeForm\([\s\S]*target\.performAction\(scrollActionId\)/);
   assert.equal((kt.match(/performAction\(/g) || []).length, 4);
   assert.match(kt, /if \(!node\.insideWebView\) return false/);
   assert.match(kt, /if \(!node\.isEditable \|\| node\.isPassword\) return false/);

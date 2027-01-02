@@ -27,12 +27,35 @@ object AssistedFillCoordinator {
     val nodesByInputId: MutableMap<Int, AccessibilityNodeInfo>,
     val verifiedGoogleFormsPage: Boolean = false,
     val manualOverridesByLabel: MutableMap<String, String?> = mutableMapOf(),
+    var pendingSensitiveFollowUp: PendingSensitiveFollowUp? = null,
   )
+
+  internal data class PendingSensitiveFollowUp(
+    val lockedSensitiveFieldKeys: Set<String>,
+    val carriedFilled: Int,
+    val carriedSkipped: Int,
+    val carriedFailed: Int,
+    val carriedSensitiveSkipped: Int,
+    val carriedScrollSteps: Int,
+  )
+
+  internal sealed class SessionCaptureResult {
+    data class Created(val preview: AssistedFillPreview) : SessionCaptureResult()
+    object NoChromeWindow : SessionCaptureResult()
+    object UrlBarUnavailable : SessionCaptureResult()
+    object NotGoogleFormsPage : SessionCaptureResult()
+  }
 
   internal class AutoScrollRun(
     val sessionId: String,
     val runToken: Long,
     val processedFieldKeys: MutableSet<String>,
+    val userSkippedFieldKeys: Set<String>,
+    val staleRetryCounts: MutableMap<String, Int> = mutableMapOf(),
+    val outcomesByFieldKey: MutableMap<String, FieldFillOutcome> = mutableMapOf(),
+    val lockedSensitiveFieldKeys: MutableSet<String> = mutableSetOf(),
+    val targetSensitiveFieldKeys: Set<String>? = null,
+    val scrollForward: Boolean = true,
     val manualOverridesByLabel: Map<String, String?>,
     val unlockedSensitiveValues: MutableMap<String, Pair<String, String>>,
     var filled: Int = 0,
@@ -42,8 +65,12 @@ object AssistedFillCoordinator {
     var scrollSteps: Int = 0,
     var noProgressCount: Int = 0,
     var lastViewportSignature: String? = null,
-    var cancelled: Boolean = false,
+    @Volatile var waitingForScrollSettle: Boolean = false,
+    @Volatile var cancelled: Boolean = false,
   ) {
+    val isSensitiveFollowUp: Boolean
+      get() = targetSensitiveFieldKeys != null
+
     fun clearSecrets() {
       unlockedSensitiveValues.clear()
     }
@@ -65,9 +92,23 @@ object AssistedFillCoordinator {
   private var autoScrollTokenCounter: Long = 0L
 
   @Synchronized
-  fun captureSession(context: Context, service: ElivoAccessibilityProbeService): AssistedFillPreview? {
+  internal fun captureSession(context: Context, service: ElivoAccessibilityProbeService): SessionCaptureResult {
     clearSession()
-    val capture = service.captureActiveChromeForm() ?: return null
+    val capture = service.captureActiveChromeForm() ?: return SessionCaptureResult.NoChromeWindow
+
+    // Require verified Google Forms URL/path BEFORE creating any fill session.
+    when (capture.urlBarCheck) {
+      AutofillFieldMatcher.GoogleFormsUrlCheck.UNKNOWN -> {
+        recycleCaptureNodes(capture)
+        return SessionCaptureResult.UrlBarUnavailable
+      }
+      AutofillFieldMatcher.GoogleFormsUrlCheck.NON_FORMS_OR_OTHER_HOST -> {
+        recycleCaptureNodes(capture)
+        return SessionCaptureResult.NotGoogleFormsPage
+      }
+      AutofillFieldMatcher.GoogleFormsUrlCheck.GOOGLE_FORMS -> Unit
+    }
+
     val metadata = AutofillCryptoStore.readMetadata(context)
     val ordinarySnapshot = if (metadata != null) {
       AutofillCryptoStore.loadOrdinarySnapshot(context)
@@ -82,11 +123,10 @@ object AssistedFillCoordinator {
       }
     }
     val enabledSensitive = metadata?.sensitiveCanonicalFields?.toSet().orEmpty()
-    val isVerifiedGoogleFormsPage = capture.urlBarCheck == AutofillFieldMatcher.GoogleFormsUrlCheck.GOOGLE_FORMS
     val optOutStatus = AssistedFillPolicy.detectOptOutStatus(
       nonEditableWebViewTexts = capture.nonEditableWebViewTexts,
       explicitAutofillAllowed = false,
-      isVerifiedGoogleFormsPage = isVerifiedGoogleFormsPage,
+      isVerifiedGoogleFormsPage = true,
     )
 
     val items = capture.mappedFields.map { field ->
@@ -113,9 +153,16 @@ object AssistedFillCoordinator {
       preview = preview,
       createdElapsedMs = SystemClock.elapsedRealtime(),
       nodesByInputId = capture.liveNodesByInputId.toMutableMap(),
-      verifiedGoogleFormsPage = isVerifiedGoogleFormsPage,
+      verifiedGoogleFormsPage = true,
     )
-    return preview
+    return SessionCaptureResult.Created(preview)
+  }
+
+  private fun recycleCaptureNodes(capture: ElivoAccessibilityProbeService.ChromeFormCapture) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+      @Suppress("DEPRECATION")
+      capture.liveNodesByInputId.values.forEach { runCatching { it.recycle() } }
+    }
   }
 
   @Synchronized
@@ -224,11 +271,7 @@ object AssistedFillCoordinator {
   @Synchronized
   internal fun beginAutoScrollRun(
     sessionId: String,
-    initialFilled: Int,
-    initialSkipped: Int,
-    initialFailed: Int,
-    initialSensitiveSkipped: Int,
-    processedLabels: Set<String>,
+    userSkippedLabels: Set<String>,
     unlockedSensitiveValues: Map<String, Pair<String, String>>,
   ): AutoScrollRun? {
     val session = activeSession ?: return null
@@ -237,24 +280,93 @@ object AssistedFillCoordinator {
       clearSession()
       return null
     }
-    if (session.preview.optOutStatus != OptOutStatus.ALLOWED) {
+    if (session.preview.optOutStatus != OptOutStatus.ALLOWED || !session.verifiedGoogleFormsPage) {
       return null
     }
     autoScrollTokenCounter += 1L
-    val normalizedProcessed = processedLabels
+    val normalizedSkipped = userSkippedLabels
       .map { FormLabelToProfileMapper.normalizeFieldKey(it) }
       .filter { it.isNotEmpty() }
-      .toMutableSet()
+      .toSet()
     return AutoScrollRun(
       sessionId = sessionId,
       runToken = autoScrollTokenCounter,
-      processedFieldKeys = normalizedProcessed,
+      processedFieldKeys = mutableSetOf(),
+      userSkippedFieldKeys = normalizedSkipped,
       manualOverridesByLabel = session.manualOverridesByLabel.toMap(),
       unlockedSensitiveValues = unlockedSensitiveValues.toMutableMap(),
-      filled = initialFilled,
-      skipped = initialSkipped,
-      failed = initialFailed,
-      sensitiveSkipped = initialSensitiveSkipped,
+    )
+  }
+
+  @Synchronized
+  internal fun storePendingSensitiveFollowUp(
+    sessionId: String,
+    run: AutoScrollRun,
+  ): Boolean {
+    val session = activeSession ?: return false
+    if (session.preview.sessionId != sessionId) return false
+    if (SystemClock.elapsedRealtime() - session.createdElapsedMs > SESSION_TTL_MS) {
+      clearSession()
+      return false
+    }
+    if (run.lockedSensitiveFieldKeys.isEmpty()) return false
+    session.pendingSensitiveFollowUp = PendingSensitiveFollowUp(
+      lockedSensitiveFieldKeys = run.lockedSensitiveFieldKeys.toSet(),
+      carriedFilled = run.filled,
+      carriedSkipped = run.skipped,
+      carriedFailed = run.failed,
+      carriedSensitiveSkipped = run.sensitiveSkipped,
+      carriedScrollSteps = run.scrollSteps,
+    )
+    return true
+  }
+
+  @Synchronized
+  internal fun getPendingSensitiveFollowUp(sessionId: String): PendingSensitiveFollowUp? {
+    val session = activeSession ?: return null
+    if (session.preview.sessionId != sessionId) return null
+    if (SystemClock.elapsedRealtime() - session.createdElapsedMs > SESSION_TTL_MS) {
+      clearSession()
+      return null
+    }
+    return session.pendingSensitiveFollowUp
+  }
+
+  /**
+   * Begins pass 2 (backward scroll) for ONLY the enabled protected identity
+   * fields that required biometric verification during pass 1.
+   */
+  @Synchronized
+  internal fun beginSensitiveFollowUpRun(
+    sessionId: String,
+    unlockedSensitiveValues: Map<String, Pair<String, String>>,
+  ): AutoScrollRun? {
+    val session = activeSession ?: return null
+    if (session.preview.sessionId != sessionId) return null
+    if (SystemClock.elapsedRealtime() - session.createdElapsedMs > SESSION_TTL_MS) {
+      clearSession()
+      return null
+    }
+    if (session.preview.optOutStatus != OptOutStatus.ALLOWED || !session.verifiedGoogleFormsPage) {
+      return null
+    }
+    val pending = session.pendingSensitiveFollowUp ?: return null
+    session.pendingSensitiveFollowUp = null
+    autoScrollTokenCounter += 1L
+    return AutoScrollRun(
+      sessionId = sessionId,
+      runToken = autoScrollTokenCounter,
+      processedFieldKeys = mutableSetOf(),
+      userSkippedFieldKeys = emptySet(),
+      targetSensitiveFieldKeys = pending.lockedSensitiveFieldKeys,
+      scrollForward = false,
+      manualOverridesByLabel = session.manualOverridesByLabel.toMap(),
+      unlockedSensitiveValues = unlockedSensitiveValues.toMutableMap(),
+      filled = pending.carriedFilled,
+      skipped = pending.carriedSkipped,
+      failed = pending.carriedFailed,
+      sensitiveSkipped = pending.carriedSensitiveSkipped,
+      scrollSteps = pending.carriedScrollSteps,
     )
   }
 
@@ -311,12 +423,24 @@ object AssistedFillCoordinator {
 
     for (field in capture.mappedFields) {
       val fieldKey = FormLabelToProfileMapper.normalizeFieldKey(field.label)
-      if (fieldKey.isEmpty() || !run.processedFieldKeys.add(fieldKey)) {
+      if (fieldKey.isEmpty() || fieldKey in run.processedFieldKeys) {
         continue
       }
+      // In pass 2 (sensitive-only follow-up after BiometricPrompt), ignore all other fields.
+      if (run.targetSensitiveFieldKeys != null && fieldKey !in run.targetSensitiveFieldKeys) {
+        continue
+      }
+
+      if (fieldKey in run.userSkippedFieldKeys) {
+        recordOutcome(run, fieldKey, FieldFillOutcome.PERMISSION_DISABLED)
+        run.skipped++
+        continue
+      }
+
       val baseMatch = FormLabelToProfileMapper.mapLabel(field.label)
       // Forbidden fields can never be filled or overridden during scrolling.
       if (baseMatch is CanonicalFieldMatch.Forbidden) {
+        recordOutcome(run, fieldKey, FieldFillOutcome.NON_EDITABLE_OR_PASSWORD)
         run.skipped++
         continue
       }
@@ -324,6 +448,7 @@ object AssistedFillCoordinator {
       val effectiveMatch: CanonicalFieldMatch = if (run.manualOverridesByLabel.containsKey(fieldKey)) {
         val overridden = run.manualOverridesByLabel[fieldKey]
         if (overridden == null || !FormLabelToProfileMapper.isSupportedCanonicalField(overridden)) {
+          recordOutcome(run, fieldKey, FieldFillOutcome.PERMISSION_DISABLED)
           run.skipped++
           continue
         }
@@ -336,23 +461,28 @@ object AssistedFillCoordinator {
       }
 
       if (effectiveMatch !is CanonicalFieldMatch.Matched) {
+        recordOutcome(run, fieldKey, FieldFillOutcome.MISSING_VALUE)
         run.skipped++
         continue
       }
       if (metadata == null || metadata.userId != activeSession?.preview?.expectedUserId) {
-        run.skipped++
-        continue
+        return "session_expired"
       }
 
       val valueToFill: String? = if (effectiveMatch.isSensitive) {
         if (effectiveMatch.canonicalField !in enabledSensitive) {
-          run.skipped++
+          recordOutcome(run, fieldKey, FieldFillOutcome.PERMISSION_DISABLED)
+          if (!run.isSensitiveFollowUp) run.skipped++
           continue
         }
         val unlocked = run.unlockedSensitiveValues[effectiveMatch.canonicalField]?.second
         if (unlocked.isNullOrBlank()) {
-          run.skipped++
-          run.sensitiveSkipped++
+          recordOutcome(run, fieldKey, FieldFillOutcome.AUTH_REQUIRED)
+          if (!run.isSensitiveFollowUp) {
+            run.skipped++
+            run.sensitiveSkipped++
+            run.lockedSensitiveFieldKeys.add(fieldKey)
+          }
           continue
         }
         unlocked
@@ -361,18 +491,54 @@ object AssistedFillCoordinator {
       }
 
       if (valueToFill.isNullOrBlank()) {
-        run.skipped++
+        recordOutcome(run, fieldKey, FieldFillOutcome.MISSING_VALUE)
+        if (!run.isSensitiveFollowUp) run.skipped++
         continue
       }
       val node = capture.liveNodesByInputId[field.inputId]
       val outcome = service.fillSingleNodeWithSetText(node, valueToFill)
-      if (outcome == FieldFillOutcome.FILLED) {
-        run.filled++
-      } else {
-        run.failed++
+      when (outcome) {
+        FieldFillOutcome.FILLED -> {
+          recordOutcome(run, fieldKey, outcome)
+          run.filled++
+          if (run.isSensitiveFollowUp) {
+            run.skipped = (run.skipped - 1).coerceAtLeast(0)
+            run.sensitiveSkipped = (run.sensitiveSkipped - 1).coerceAtLeast(0)
+          }
+        }
+        FieldFillOutcome.NODE_STALE -> {
+          // Do not mark transiently stale nodes processed until retries are exhausted.
+          val retries = (run.staleRetryCounts[fieldKey] ?: 0) + 1
+          run.staleRetryCounts[fieldKey] = retries
+          if (retries >= AutoScrollProgressPolicy.MAX_STALE_NODE_RETRIES) {
+            recordOutcome(run, fieldKey, outcome)
+            run.failed++
+            if (run.isSensitiveFollowUp) {
+              run.skipped = (run.skipped - 1).coerceAtLeast(0)
+              run.sensitiveSkipped = (run.sensitiveSkipped - 1).coerceAtLeast(0)
+            }
+          }
+        }
+        else -> {
+          recordOutcome(run, fieldKey, outcome)
+          run.failed++
+          if (run.isSensitiveFollowUp) {
+            run.skipped = (run.skipped - 1).coerceAtLeast(0)
+            run.sensitiveSkipped = (run.sensitiveSkipped - 1).coerceAtLeast(0)
+          }
+        }
       }
     }
     return null
+  }
+
+  private fun recordOutcome(
+    run: AutoScrollRun,
+    fieldKey: String,
+    outcome: FieldFillOutcome,
+  ) {
+    run.processedFieldKeys.add(fieldKey)
+    run.outcomesByFieldKey[fieldKey] = outcome
   }
 
   /**

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Elivo Autocomplete Test</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 480px;
+      margin: 24px auto;
+      padding: 0 16px;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    h1 {
+      font-size: 20px;
+      margin: 0 0 8px;
+    }
+    p {
+      font-size: 13px;
+      color: #475569;
+      margin: 0 0 20px;
+    }
+    .field {
+      margin-bottom: 18px;
+      padding: 14px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+    }
+    label {
+      display: block;
+      font-weight: 600;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+    small {
+      display: block;
+      font-size: 12px;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      font-size: 15px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Elivo Autocomplete Hint Test</h1>
+  <p>Temporary standalone page comparing absent, <code>on</code>, and <code>off</code> autocomplete attributes. No data is submitted or stored.</p>
+
+  <form name="elivo_autocomplete_test" onsubmit="return false;">
+    <div class="field">
+      <label for="f1">Full name</label>
+      <small>No autocomplete attribute</small>
+      <input id="f1" type="text">
+    </div>
+
+    <div class="field">
+      <label for="f2">Email</label>
+      <small>autocomplete="on"</small>
+      <input id="f2" type="text" autocomplete="on">
+    </div>
+
+    <div class="field">
+      <label for="f3">Phone</label>
+      <small>autocomplete="off"</small>
+      <input id="f3" type="text" autocomplete="off">
+    </div>
+  </form>
+</body>
+</html>
